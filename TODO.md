@@ -20,6 +20,15 @@ track deliverables (not conversational state).
   `AisMessage::corrections` filled under every policy. Python:
   `AisParser.one_shot/streaming(options=...)` and
   `AisMessage.corrections`. [ais][py]
+- [x] Name the message type and bit counts in AIS length errors **DONE 2026-12-09**
+  A consumer that logs decode failures at production volume saw only
+  "payload too short for the chosen decoder" and had to parse the
+  sentence again to learn the type and the shortfall. The dispatcher now
+  fails with `AisError::PayloadBelowFloor { msg_type, floor_bits,
+  total_bits }` and `PayloadAboveCeiling { msg_type, ceiling_bits,
+  total_bits }`; `PayloadTooShort` is left for a payload with no type to
+  name (ADR-0011). Python: `AisError.variant`, `msg_type`, `total_bits`,
+  `floor_bits` and `ceiling_bits`. [ais][py]
 - [ ] Mark the field states in padded AIS bits not available
   Under `ShortPayload::Pad` a field that lies in the appended zero bits
   decodes from zeros (ADR-0011): with a 6-bit pad, the low bits of the
@@ -522,7 +531,7 @@ not here, so they cannot go stale.
 - [x] **`AisMessage` wrapper + `AisMessageBody` enum + top-level `decode_message` / `decode`** — `AisMessage { is_own_ship, body }`; bit-level `decode_message(bits, total_bits, is_own_ship)` primitive; `decode(&RawSentence)` single-fragment convenience; routes Type 1/2/3/5/9/18/19/21/24A/24B to typed variants, everything else (reserved Type 24 parts and unknown msg_type values) to `Other { msg_type, raw_payload, total_bits }`
 - [x] **Multi-sentence reassembly** (`AisReassembler`) — fragment buffers keyed on `(channel, sequential_id)` for every lookup (0.2.0 fix: continuation fragments used to match on sequential id alone, so the same id live on A and B lost both messages); in-order enforcement; bounded-slots eviction (`DEFAULT_MAX_PARTIALS = 16`) plus optional clock-based TTL via `with_timeout_ms`/`tick(now_ms)` (caller owns the clock and the reassembler stores the last tick, ADR-0004 — keeps sans-I/O + `no_std`); `VecDeque<AisError>` pending-queue so multiple simultaneous evictions each surface one `ReassemblyTimeout`
 - [x] **`AisFragmentParser<P>` generic wrapper** — mirrors `Nmea0183Parser` pattern (0.2.0: the crate's own `Parser` enum removed, wraps the envelope's instead, ADR-0005); composes envelope → `parse_aivdm_wrapper` → `AisReassembler` → `armor::decode` → `decode_message` into a single `feed`/`next_message` loop; surfaces reassembly timeouts between fragments. `tick(now_ms)` passthrough drives the reassembler clock for time-based expiry
-- [x] **Payload length policy** — `AisDecodeOptions` (`ShortPayload`, `LongPayload`) applied by the dispatcher to every typed layout of `floor..=ceiling` bits, and `AisMessage::corrections` (`PaddedShort`, `IgnoredTrailing`) under every policy; `AisError::PayloadAboveCeiling` (ADR-0011)
+- [x] **Payload length policy** — `AisDecodeOptions` (`ShortPayload`, `LongPayload`) applied by the dispatcher to every typed layout of `floor..=ceiling` bits, and `AisMessage::corrections` (`PaddedShort`, `IgnoredTrailing`) under every policy; `AisError::PayloadBelowFloor` and `PayloadAboveCeiling` name the message type and both bit counts (ADR-0011)
 - [x] **cargo-fuzz targets** — `ais_armor`, `ais_bit_reader`, `ais_parser`. 15 s smoke runs each: 9 M / 1.5 M / 1.25 M executions, zero panics. `just fuzz-smoke-all` and `just fuzz-release` wrap up the set
 
 ### Remaining (non-blocking)

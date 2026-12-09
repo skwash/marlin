@@ -368,12 +368,18 @@ with the layout, so every type applies the caller's `AisDecodeOptions` in
 the same way:
 
 - Below the floor: `ShortPayload::Reject` (the default) fails with
-  `PayloadTooShort`. `ShortPayload::Pad { max_bits }` copies the payload
-  into a zero-filled stack buffer of the floor length and decodes that,
-  but never from fewer than the 38 identity bits (40 for Type 24).
+  `PayloadBelowFloor`. `ShortPayload::Pad { max_bits }` copies the
+  payload into a zero-filled stack buffer of the floor length and decodes
+  that, but never from fewer than the 38 identity bits (40 for Type 24).
 - Above the ceiling: `LongPayload::Accept` (the default) decodes and
   ignores the trailing bits. `LongPayload::Reject` fails with
   `PayloadAboveCeiling`.
+
+Both errors carry the message type, the bit count of the payload and the
+floor or ceiling, so a caller can log or count a failure without a second
+parse. `PayloadTooShort` is left for a payload with no message type to
+name: fewer than 6 bits, or a per-type `decode_*` function called
+directly.
 
 The outcome is on the message: `AisMessage::corrections` holds
 `PaddedShort` or `IgnoredTrailing` under every policy, and is an empty

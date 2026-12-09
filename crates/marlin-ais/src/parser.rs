@@ -10,8 +10,9 @@
 //! 2. [`parse_aivdm_wrapper`](crate::parse_aivdm_wrapper) to pull the
 //!    AIVDM/AIVDO header out of each `RawSentence`.
 //! 3. [`AisReassembler`] to glue multi-fragment messages back together.
-//! 4. [`decode_message`](crate::decode_message) to turn the armored
-//!    payload into a typed [`AisMessage`].
+//! 4. [`decode_message_with`](crate::decode_message_with) to turn the
+//!    armored payload into a typed [`AisMessage`] under the parser's
+//!    [`AisDecodeOptions`].
 //!
 //! The downstream caller sees the same shape as every other parser in
 //! the workspace:
@@ -26,8 +27,8 @@
 use marlin_nmea_envelope::{RawSentence, SentenceSource};
 
 use crate::{
-    armor, decode_message, parse_aivdm_wrapper, AisError, AisMessage, AisReassembler,
-    ReassembledPayload,
+    armor, decode_message_with, parse_aivdm_wrapper, AisDecodeOptions, AisError, AisMessage,
+    AisReassembler, ReassembledPayload,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,10 +51,15 @@ use crate::{
 /// [`next_message`](Self::next_message) call either yields a complete
 /// [`AisMessage`], an error, or `None` (no complete message available
 /// yet).
+///
+/// Every constructor starts with the default [`AisDecodeOptions`];
+/// [`with_options`](Self::with_options) and
+/// [`set_options`](Self::set_options) choose others.
 #[derive(Debug)]
 pub struct AisFragmentParser<P> {
     inner: P,
     reassembler: AisReassembler,
+    options: AisDecodeOptions,
 }
 
 impl<P> AisFragmentParser<P> {
@@ -61,17 +67,58 @@ impl<P> AisFragmentParser<P> {
     /// ([`crate::DEFAULT_MAX_PARTIALS`] slots).
     #[must_use]
     pub fn new(inner: P) -> Self {
-        Self {
-            inner,
-            reassembler: AisReassembler::new(),
-        }
+        Self::with_reassembler(inner, AisReassembler::new())
     }
 
     /// Wrap `inner` with a caller-supplied reassembler. Use this to
     /// pick a non-default `max_partials`.
     #[must_use]
     pub fn with_reassembler(inner: P, reassembler: AisReassembler) -> Self {
-        Self { inner, reassembler }
+        Self {
+            inner,
+            reassembler,
+            options: AisDecodeOptions::default(),
+        }
+    }
+
+    /// Wrap `inner` with a default-sized reassembler and caller-provided
+    /// [`AisDecodeOptions`]. To choose both the reassembler and the
+    /// options, call [`set_options`](Self::set_options) on a parser from
+    /// [`with_reassembler`](Self::with_reassembler).
+    ///
+    /// ```
+    /// use marlin_ais::{
+    ///     AisCorrection, AisDecodeOptions, AisFragmentParser, OneShot, ShortPayload,
+    /// };
+    ///
+    /// // A Type 18 one armor character (6 bits) short of its floor.
+    /// let options = AisDecodeOptions::default()
+    ///     .with_short_payload(ShortPayload::Pad { max_bits: 6 });
+    /// let mut parser = AisFragmentParser::with_options(OneShot::new(), options);
+    /// parser.feed(b"!AIVDM,1,1,,A,B3u?640000CVgO8l;8Md6GqUoP0,0*06");
+    /// let msg = parser.next_message().unwrap().unwrap();
+    /// assert_eq!(
+    ///     msg.corrections,
+    ///     [AisCorrection::PaddedShort { floor_bits: 168, total_bits: 162 }],
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_options(inner: P, options: AisDecodeOptions) -> Self {
+        let mut parser = Self::new(inner);
+        parser.options = options;
+        parser
+    }
+
+    /// Borrow the current [`AisDecodeOptions`].
+    #[must_use]
+    pub fn options(&self) -> &AisDecodeOptions {
+        &self.options
+    }
+
+    /// Replace the [`AisDecodeOptions`]. Every message that completes
+    /// after this call decodes under the new options.
+    pub fn set_options(&mut self, options: AisDecodeOptions) {
+        self.options = options;
     }
 
     /// Borrow the underlying envelope parser.
@@ -145,7 +192,7 @@ where
     ///   [`tick`](Self::tick); see
     ///   [`AisReassembler`](crate::AisReassembler)).
     /// - `Some(Err(..))` — other decoding failures (armor, bit reader,
-    ///   payload length).
+    ///   a payload length the parser's [`AisDecodeOptions`] reject).
     /// - `None` — no complete sentence is buffered yet; call
     ///   [`feed`](Self::feed) with more bytes.
     pub fn next_message(&mut self) -> Option<Result<AisMessage, AisError>> {
@@ -169,7 +216,7 @@ where
                 .reassembler
                 .feed_fragment_tagged(&header, raw.tag_fields().as_ref())
             {
-                Ok(Some(assembled)) => return Some(finish_assembled(&assembled)),
+                Ok(Some(assembled)) => return Some(finish_assembled(&assembled, &self.options)),
                 Ok(None) => {}
                 Err(e) => return Some(Err(e)),
             }
@@ -183,9 +230,12 @@ where
 /// rustc rejects a `for<'a> SentenceSource<Item<'a> = RawSentence<'a>>`-
 /// bounded method that calls another function sharing the bound
 /// ("P does not live long enough").
-fn finish_assembled(assembled: &ReassembledPayload) -> Result<AisMessage, AisError> {
+fn finish_assembled(
+    assembled: &ReassembledPayload,
+    options: &AisDecodeOptions,
+) -> Result<AisMessage, AisError> {
     let (bits, total_bits) = armor::decode(&assembled.payload, assembled.fill_bits)?;
-    let mut message = decode_message(&bits, total_bits, assembled.is_own_ship)?;
+    let mut message = decode_message_with(&bits, total_bits, assembled.is_own_ship, options)?;
     message.tag_block.clone_from(&assembled.tag_block);
     Ok(message)
 }
@@ -229,6 +279,60 @@ mod tests {
             other => panic!("expected Type1, got {other:?}"),
         }
         assert!(!msg.is_own_ship);
+    }
+
+    // -----------------------------------------------------------------
+    // Decode options
+    // -----------------------------------------------------------------
+
+    /// A Type 18 one armor character short of its 168-bit floor.
+    const TYPE18_162_BITS: &[u8] = b"B3u?640000CVgO8l;8Md6GqUoP0";
+
+    #[test]
+    fn default_options_reject_a_short_payload() {
+        let mut p = AisFragmentParser::new(OneShot::new());
+        assert_eq!(p.options(), &AisDecodeOptions::default());
+        p.feed(&build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0));
+        assert_eq!(p.next_message(), Some(Err(AisError::PayloadTooShort)));
+    }
+
+    #[test]
+    fn with_options_pads_a_short_payload() {
+        let options = AisDecodeOptions::default()
+            .with_short_payload(crate::ShortPayload::Pad { max_bits: 6 });
+        let mut p = AisFragmentParser::with_options(OneShot::new(), options);
+        assert_eq!(p.options(), &options);
+        p.feed(&build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0));
+        let msg = p.next_message().unwrap().unwrap();
+        assert!(matches!(msg.body, AisMessageBody::Type18(_)));
+        assert_eq!(
+            msg.corrections,
+            [crate::AisCorrection::PaddedShort {
+                floor_bits: 168,
+                total_bits: 162
+            }]
+        );
+    }
+
+    #[test]
+    fn set_options_applies_to_a_reassembled_message() {
+        // A Type 5 of 424 bits plus one trailing armor character.
+        let (frag_a, mut frag_b, fill) = crate::testing::type5_fragments(5_000_005);
+        frag_b.push(b'0');
+        let mut p = AisFragmentParser::with_reassembler(Streaming::new(), AisReassembler::new());
+        p.set_options(AisDecodeOptions::default().with_long_payload(crate::LongPayload::Reject));
+        let mut feed = build_aivdm(2, 1, Some(3), Some(b'A'), &frag_a, 0);
+        feed.extend_from_slice(b"\r\n");
+        feed.extend_from_slice(&build_aivdm(2, 2, Some(3), Some(b'A'), &frag_b, fill));
+        feed.extend_from_slice(b"\r\n");
+        p.feed(&feed);
+        assert_eq!(
+            p.next_message(),
+            Some(Err(AisError::PayloadAboveCeiling {
+                ceiling_bits: 424,
+                total_bits: 430
+            }))
+        );
     }
 
     // -----------------------------------------------------------------

@@ -31,12 +31,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `AisFragmentParser` and `decode` fill it.
 - Re-exports of `marlin_nmea_envelope::{OwnedTagBlock, TagBlock,
   TagGroup}`.
+- A payload length policy (ADR-0011). `AisDecodeOptions` carries a
+  `ShortPayload` policy (`Reject`, the default, or `Pad { max_bits }`)
+  and a `LongPayload` policy (`Accept`, the default, or `Reject`), and
+  every typed message type applies it against its layout of
+  `floor..=ceiling` bits. `decode_message_with`, `decode_with`,
+  `AisFragmentParser::with_options`, `AisFragmentParser::options` and
+  `AisFragmentParser::set_options` take or return the options;
+  `decode_message`, `decode` and every other constructor use the
+  default, which decodes as before.
+- `AisMessage::corrections`: each `AisCorrection` the decoder made so
+  that the payload fits its layout, under every policy.
+  `PaddedShort { floor_bits, total_bits }` reports a zero-padded short
+  payload and `IgnoredTrailing { ceiling_bits, total_bits }` a long one
+  whose trailing bits were ignored. A long payload accepted under the
+  default options now reports `IgnoredTrailing`; it used to give no
+  signal.
+- `AisError::PayloadAboveCeiling { ceiling_bits, total_bits }`: a
+  payload above its type's ceiling under `LongPayload::Reject`.
 
 ### Changed (BREAKING)
 
 - `AisMessage` and `ReassembledPayload` have a new public field,
   `tag_block`. Code that builds either struct with a struct literal, or
   that destructures one without `..`, must add the field.
+- `AisMessage` has a new public field, `corrections`. Code that builds
+  it with a struct literal, or that destructures it without `..`, must
+  add the field.
 
 ## [0.3.0] - 2026-10-09
 

@@ -99,6 +99,15 @@ Multi-sentence reassembly is automatic. The parser yields a complete
 fragments must arrive in order. `msg.tag_fields` holds the TAG block of the
 first sentence.
 
+A payload below its type's floor raises `AisError` by default, with
+`variant` `"payload_below_floor"` and the numbers in `msg_type`,
+`total_bits` and `floor_bits`. Pass
+`options=AisDecodeOptions(short_payload=ShortPayload.Pad(6))` to decode a
+payload that lost its last armor character, or
+`AisDecodeOptions(long_payload=LongPayload.REJECT)` to fail a payload above
+its type's ceiling. `msg.corrections` reports each change the decoder made
+to the payload length. See [`GUIDE.md`](./GUIDE.md).
+
 ## Quickstart: KLV
 
 ```python
@@ -168,7 +177,10 @@ Every exception is a `MarlinError` subclass (importable from `marlin`):
 - `EnvelopeError` — framing or checksum failure
 - `DecodeError` — a typed NMEA sentence with fewer fields than its
   decoder's floor; a bad field is a field state, never an error
-- `AisError` — AIS armor or bit-level decode failure
+- `AisError` — AIS armor or bit-level decode failure; `variant` names the
+  reason, and a payload outside its type's layout also carries `msg_type`,
+  `total_bits` and `floor_bits` or `ceiling_bits` (`None` where they do not
+  apply)
 - `ReassemblyError` — fragment reassembly violation (out-of-order or
   timeout eviction)
 - `KlvError` — a KLV decode failed for a structural reason (bad

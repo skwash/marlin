@@ -84,6 +84,13 @@ AIVDM_TYPE11 = aivdm(1, 1, None, "A", b";02M??AvAPP000h0MJR07Ug02H0I", 0)
 AIVDM_TYPE27 = aivdm(1, 1, None, "A", b"K8VSqb9OhH0GL6=v", 0)
 AIVDM_TYPE24B_AUXILIARY_CRAFT = b"!AIVDM,1,1,,A,H>eq`dDUF>4ijkl3Chhi00<Tqds4,0*3A\r\n"
 
+# Payload lengths outside the layout, seen in production. A Type 18 one armor
+# character (6 bits) short of its 168-bit floor: MMSI 265537040, 17.13141°E
+# 61.622838°N once padded. A "Type 27" of 168 bits, 72 past its 96-bit
+# ceiling. Shared with the Rust tests in crates/marlin-ais/src/message.rs.
+AIVDM_TYPE18_162_BITS = aivdm(1, 1, None, "A", b"B3u?640000CVgO8l;8Md6GqUoP0", 0)
+AIVDM_TYPE27_168_BITS = aivdm(1, 1, None, "A", b"Kk473MSh6LSggPOtl4qvmEEEOP@h", 0)
+
 # Type 21 aid-to-navigation report: gpsd test/sample.aivdm T21-1
 # (BSD-2-Clause), two fragments, 346 bits. Its .chk file gives mmsi
 # 123456789, aid type 20 (cardinal mark N), name "CHINA ROSE MURPHY

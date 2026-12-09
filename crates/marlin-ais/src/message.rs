@@ -183,16 +183,16 @@ pub fn decode_message_with(
     // Use BitReader to honor the saturating-zero contract even on
     // pathological inputs (empty slice with total_bits >= 6). The
     // reader's own bounds check prevents out-of-bounds indexing.
-    let mut peek = BitReader::new(bits, total_bits);
     #[allow(clippy::cast_possible_truncation)]
-    let msg_type = (peek.u(MSG_TYPE_BITS) & 0x3F) as u8;
+    let msg_type = (BitReader::new(bits, total_bits).u(MSG_TYPE_BITS) & 0x3F) as u8;
 
     let layout = if msg_type == TYPE_24 {
         // No part can decode a payload below Part A's floor, so it fails
-        // before the part number is read.
+        // before the part number is read. Past that check total_bits is
+        // at least 40, so the part number is the low two bits of byte 4
+        // (bits 38 and 39).
         Layout::TYPE_24.fit_floor(total_bits, options)?;
-        let _ = peek.u(32); // repeat + mmsi
-        Layout::of_type_24_part(peek.u(2))
+        Layout::of_type_24_part(bits.get(4).map_or(0, |byte| u64::from(byte & 0x03)))
     } else {
         Layout::of(msg_type)
     };
@@ -204,20 +204,37 @@ pub fn decode_message_with(
         ));
     };
 
-    let correction = layout.fit(total_bits, options)?;
-    let body = match correction {
+    let corrections = match layout.fit(total_bits, options)? {
+        None => Vec::new(),
         Some(AisCorrection::PaddedShort { floor_bits, .. }) => {
-            let padded =
-                Padded::new(bits, total_bits, floor_bits).ok_or(AisError::PayloadTooShort)?;
-            decode_body(msg_type, padded.bits(), floor_bits)?
+            return decode_padded(msg_type, bits, total_bits, floor_bits, is_own_ship);
         }
-        _ => decode_body(msg_type, bits, total_bits)?,
+        Some(correction) => alloc::vec![correction],
     };
-    Ok(message(
-        is_own_ship,
-        body,
-        correction.map_or_else(Vec::new, |c| alloc::vec![c]),
-    ))
+    let body = decode_body(msg_type, bits, total_bits)?;
+    Ok(message(is_own_ship, body, corrections))
+}
+
+/// Decode a short payload from a zero-padded copy of `floor_bits` bits.
+///
+/// Out of line and cold, so the stack buffer and the second decode call
+/// stay out of the common path of [`decode_message_with`].
+#[cold]
+#[inline(never)]
+fn decode_padded(
+    msg_type: u8,
+    bits: &[u8],
+    total_bits: usize,
+    floor_bits: usize,
+    is_own_ship: bool,
+) -> Result<AisMessage, AisError> {
+    let padded = Padded::new(bits, total_bits, floor_bits).ok_or(AisError::PayloadTooShort)?;
+    let body = decode_body(msg_type, padded.bits(), floor_bits)?;
+    let correction = AisCorrection::PaddedShort {
+        floor_bits,
+        total_bits,
+    };
+    Ok(message(is_own_ship, body, alloc::vec![correction]))
 }
 
 /// Decode a single-fragment AIS sentence end-to-end with the default

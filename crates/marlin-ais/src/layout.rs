@@ -111,12 +111,27 @@ impl Layout {
     /// the short policy does not pad, and
     /// [`AisError::PayloadAboveCeiling`] for a payload above the ceiling
     /// under [`LongPayload::Reject`].
+    #[inline]
     pub(crate) fn fit(
         self,
         total_bits: usize,
         options: &AisDecodeOptions,
     ) -> Result<Option<AisCorrection>, AisError> {
-        if total_bits <= self.ceiling {
+        if self.floor <= total_bits && total_bits <= self.ceiling {
+            return Ok(None);
+        }
+        self.fit_outside(total_bits, options)
+    }
+
+    /// [`fit`](Self::fit) for a payload outside the layout, the rare case.
+    #[cold]
+    #[inline(never)]
+    fn fit_outside(
+        self,
+        total_bits: usize,
+        options: &AisDecodeOptions,
+    ) -> Result<Option<AisCorrection>, AisError> {
+        if total_bits < self.floor {
             return self.fit_floor(total_bits, options);
         }
         match options.long_payload {

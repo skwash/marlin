@@ -41,7 +41,7 @@ from marlin.ais import (
     TurnDirection,
     Type24BExtent,
 )
-from marlin.envelope import TagBlock, TagGroup
+from marlin.envelope import EnvelopeError, TagBlock, TagGroup
 from marlin.field import FieldState
 
 from .ais_vectors import (
@@ -1159,6 +1159,26 @@ def test_ais_corrupt_fragment_does_not_poison_the_next_group() -> None:
 
 # ---------- payload length policy and corrections (ADR-0011) ----------
 
+
+def assert_ais_error(
+    err: AisError,
+    variant: str,
+    *,
+    msg_type: int | None = None,
+    total_bits: int | None = None,
+    floor_bits: int | None = None,
+    ceiling_bits: int | None = None,
+) -> None:
+    """Every `AisError` has all five attributes; the ones not given are None."""
+    assert (
+        err.variant,
+        err.msg_type,
+        err.total_bits,
+        err.floor_bits,
+        err.ceiling_bits,
+    ) == (variant, msg_type, total_bits, floor_bits, ceiling_bits)
+
+
 PAD_6 = AisDecodeOptions(short_payload=ShortPayload.Pad(6))
 
 
@@ -1208,8 +1228,12 @@ def test_short_payload_variants_match_by_class() -> None:
 def test_short_payload_rejected_by_default() -> None:
     p = AisParser.one_shot()
     p.feed(AIVDM_TYPE18_162_BITS)
-    with pytest.raises(AisError, match="below the 168-bit floor"):
+    with pytest.raises(AisError) as ei:
         p.next_message()
+    assert str(ei.value) == "Type 18 payload has 162 bits, below the 168-bit floor"
+    assert_ais_error(
+        ei.value, "payload_below_floor", msg_type=18, total_bits=162, floor_bits=168
+    )
 
 
 def test_short_payload_padded_decodes_position_and_reports_correction() -> None:
@@ -1229,8 +1253,11 @@ def test_short_payload_padded_decodes_position_and_reports_correction() -> None:
 def test_short_payload_beyond_max_bits_still_fails() -> None:
     p = AisParser.one_shot(options=AisDecodeOptions(short_payload=ShortPayload.Pad(5)))
     p.feed(AIVDM_TYPE18_162_BITS)
-    with pytest.raises(AisError):
+    with pytest.raises(AisError) as ei:
         p.next_message()
+    assert_ais_error(
+        ei.value, "payload_below_floor", msg_type=18, total_bits=162, floor_bits=168
+    )
 
 
 def test_long_payload_accepted_by_default_reports_ignored_trailing() -> None:
@@ -1251,8 +1278,49 @@ def test_long_payload_rejected_on_request() -> None:
     options = AisDecodeOptions(long_payload=LongPayload.REJECT)
     p = AisParser.streaming(options=options)
     p.feed(AIVDM_TYPE27_168_BITS)
-    with pytest.raises(AisError, match="above the 96-bit ceiling"):
+    with pytest.raises(AisError) as ei:
         p.next_message()
+    assert str(ei.value) == "Type 27 payload has 168 bits, above the 96-bit ceiling"
+    assert_ais_error(
+        ei.value, "payload_above_ceiling", msg_type=27, total_bits=168, ceiling_bits=96
+    )
+
+
+def test_payload_with_no_message_type_is_too_short() -> None:
+    # One armor character less one fill bit: 5 bits, short of the 6-bit type.
+    p = AisParser.one_shot(options=PAD_6)
+    p.feed(aivdm(1, 1, None, "A", b"0", 1))
+    with pytest.raises(AisError, match="too short") as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "payload_too_short")
+
+
+def test_bad_armor_character_names_its_variant_only() -> None:
+    p = AisParser.one_shot()
+    p.feed(aivdm(1, 1, None, "A", b"~~~", 0))
+    with pytest.raises(AisError, match="invalid armor character") as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "invalid_armor_char")
+
+
+def test_envelope_failure_names_its_variant_and_keeps_the_cause() -> None:
+    sentence = bytearray(AIVDM_TYPE1)
+    sentence[-3] = ord("0") if sentence[-3] != ord("0") else ord("1")
+    p = AisParser.one_shot()
+    p.feed(bytes(sentence))
+    with pytest.raises(AisError) as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "envelope")
+    assert isinstance(ei.value.__cause__, EnvelopeError)
+    assert ei.value.__cause__.variant == "checksum_mismatch"
+
+
+def test_reassembly_error_carries_the_ais_error_attributes() -> None:
+    p = AisParser.streaming()
+    p.feed(aivdm(2, 2, 1, "A", b"XXXXXXX", 0))
+    with pytest.raises(ReassemblyError) as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "reassembly_out_of_order")
 
 
 def test_payload_inside_its_layout_has_no_corrections() -> None:

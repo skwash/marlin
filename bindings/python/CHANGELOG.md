@@ -29,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `AisCorrection.IgnoredTrailing`, and the field `AisMessage.corrections`
   (default `()`) on the mirror of `AisMessage`. `to_dataclass` converts
   the items of a tuple.
+- `marlin.ais.AisError` and its subclass `ReassemblyError` carry
+  `variant`, a stable snake-case name for every AIS error variant (as
+  `KlvError.variant` does), and `msg_type`, `total_bits`, `floor_bits`
+  and `ceiling_bits`. A payload below its type's floor raises `variant`
+  `"payload_below_floor"` with `msg_type`, `total_bits` and `floor_bits`
+  set; a payload above its ceiling under `LongPayload.REJECT` raises
+  `"payload_above_ceiling"` with `msg_type`, `total_bits` and
+  `ceiling_bits` set. An attribute that does not apply is `None`.
 
 - `marlin.ais.BaseStationReport` and its `marlin.dataclasses` mirror: the
   decoded Type 4 (base station report) and Type 11 (UTC/date response)
@@ -58,6 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Dataclass mirrors `marlin.dataclasses.TagBlock` and `TagGroup`, and the
   field `RawSentence.tag_fields` (default `None`) on the mirror of
   `RawSentence`.
+
+### Changed
+
+- The `AisError` message for a payload below its type's floor names the
+  type and both lengths ("Type 18 payload has 162 bits, below the 168-bit
+  floor"), where it was "payload too short for the chosen decoder". Code
+  that matches the message text must read `AisError.variant` instead.
 
 ## [0.3.0] - 2026-10-09
 

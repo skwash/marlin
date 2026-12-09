@@ -22,8 +22,37 @@ from .. import MarlinError
 from ..envelope import TagBlock
 from ..field import FieldState
 
-class AisError(MarlinError): ...
-class ReassemblyError(AisError): ...
+class AisError(MarlinError):
+    """An AIS decode failed for a structural reason: the envelope, the
+    AIVDM wrapper, the armor, a payload length outside its type's layout,
+    or reassembly. A field's value never fails the message.
+
+    `variant` names the reason: `"envelope"` (the `EnvelopeError` is the
+    `__cause__`), `"not_an_ais_sentence"`, `"malformed_wrapper"`,
+    `"invalid_armor_char"`, `"invalid_fill_bits"`, `"payload_too_short"`,
+    `"payload_too_long"`, `"payload_below_floor"`,
+    `"payload_above_ceiling"`, `"reassembly_out_of_order"`,
+    `"reassembly_timeout"` or `"other"`.
+
+    A payload outside its type's layout carries the numbers:
+    `"payload_below_floor"` sets `msg_type`, `total_bits` and `floor_bits`,
+    and `"payload_above_ceiling"` sets `msg_type`, `total_bits` and
+    `ceiling_bits`. The other bound is `None` on each, and all four are
+    `None` on every other variant. `"payload_too_short"` is a payload with
+    no message type to name: fewer than 6 bits, or a fill-bits count
+    larger than the payload.
+    """
+
+    variant: str
+    msg_type: int | None
+    total_bits: int | None
+    floor_bits: int | None
+    ceiling_bits: int | None
+
+class ReassemblyError(AisError):
+    """Multi-sentence reassembly failed: a fragment out of order
+    (`variant` `"reassembly_out_of_order"`) or a partial message that timed
+    out (`variant` `"reassembly_timeout"`)."""
 
 @final
 class NavStatus:

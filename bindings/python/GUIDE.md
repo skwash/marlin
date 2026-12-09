@@ -277,6 +277,31 @@ for correction in msg.corrections:
             print(f"ignored {total_bits - ceiling_bits} trailing bits")
 ```
 
+A payload that the policy fails raises `AisError` with the numbers as
+attributes, so a handler can log or count the failure without a second
+parse. `variant` names the reason for every `AisError`:
+
+- `"payload_below_floor"` sets `msg_type`, `total_bits` and `floor_bits`.
+- `"payload_above_ceiling"` sets `msg_type`, `total_bits` and
+  `ceiling_bits`.
+- Every other variant (`"invalid_armor_char"`, `"payload_too_short"`,
+  `"reassembly_timeout"` and the rest, listed on `AisError`) sets all four
+  to `None`.
+
+Every `AisError`, `ReassemblyError` included, has all five attributes:
+
+```python
+from marlin.ais import AisError
+
+try:
+    msg = parser.next_message()
+except AisError as err:
+    if err.variant == "payload_below_floor":
+        # "Type 18 payload has 162 bits, below the 168-bit floor"
+        log.warning("short type %s: %s of %s bits",
+                    err.msg_type, err.total_bits, err.floor_bits)
+```
+
 ### Both at once
 
 If your stream mixes NMEA position updates with AIVDM reports, common on

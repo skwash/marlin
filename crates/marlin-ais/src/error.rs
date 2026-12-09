@@ -42,12 +42,14 @@ pub enum AisError {
     #[error("invalid fill-bits count {0} (must be 0..=5)")]
     InvalidFillBits(u8),
 
-    /// The payload has fewer bits than the operation needs. Surfaces
-    /// from `armor::decode` when the declared fill-bits count exceeds
-    /// the payload's gross bit count, and from per-type decoders when
-    /// `total_bits` is below the chosen message type's floor (e.g. 160
-    /// bits for Type 24 Part A, 168 for Part B, 420 for Type 5) by more
-    /// than [`ShortPayload::Pad`](crate::ShortPayload::Pad) allows.
+    /// The payload has fewer bits than the operation needs, and no
+    /// message type is known to name. Surfaces from `armor::decode` when
+    /// the declared fill-bits count exceeds the payload's gross bit
+    /// count, from [`decode_message`](crate::decode_message) when the
+    /// payload has fewer than the 6 bits of the message type, and from a
+    /// per-type `decode_*` function called directly with a payload below
+    /// its floor. The dispatcher reports a payload below its type's floor
+    /// as [`PayloadBelowFloor`](Self::PayloadBelowFloor) instead.
     #[error("payload too short for the chosen decoder")]
     PayloadTooShort,
 
@@ -55,16 +57,34 @@ pub enum AisError {
     #[error("payload length overflows bit-count arithmetic")]
     PayloadTooLong,
 
+    /// The dispatcher read the message type, and the payload has fewer
+    /// bits than the type's floor (e.g. a 162-bit Type 18, floor 168).
+    /// Under the default [`ShortPayload::Reject`](crate::ShortPayload::Reject)
+    /// every such payload fails;
+    /// [`ShortPayload::Pad`](crate::ShortPayload::Pad) fails only one it
+    /// cannot pad. A Type 24 names the floor of the part it reached:
+    /// Part A's 160 bits before the part number is read, and the part's
+    /// own floor after.
+    #[error("Type {msg_type} payload has {total_bits} bits, below the {floor_bits}-bit floor")]
+    PayloadBelowFloor {
+        /// The 6-bit message type at the head of the payload.
+        msg_type: u8,
+        /// The shortest payload the message type's layout decodes.
+        floor_bits: usize,
+        /// The bit count of the payload.
+        total_bits: usize,
+    },
+
     /// The payload has more bits than the message type's ceiling, and
     /// the caller chose [`LongPayload::Reject`](crate::LongPayload::Reject).
     /// Under the default [`LongPayload::Accept`](crate::LongPayload::Accept)
     /// the message decodes and reports
     /// [`AisCorrection::IgnoredTrailing`](crate::AisCorrection::IgnoredTrailing)
     /// instead.
-    #[error(
-        "payload of {total_bits} bits is longer than the {ceiling_bits}-bit ceiling of its type"
-    )]
+    #[error("Type {msg_type} payload has {total_bits} bits, above the {ceiling_bits}-bit ceiling")]
     PayloadAboveCeiling {
+        /// The 6-bit message type at the head of the payload.
+        msg_type: u8,
         /// The longest payload the message type's layout defines.
         ceiling_bits: usize,
         /// The bit count of the payload.

@@ -47,8 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   whose trailing bits were ignored. A long payload accepted under the
   default options now reports `IgnoredTrailing`; it used to give no
   signal.
-- `AisError::PayloadAboveCeiling { ceiling_bits, total_bits }`: a
-  payload above its type's ceiling under `LongPayload::Reject`.
+- `AisError::PayloadAboveCeiling { msg_type, ceiling_bits, total_bits }`:
+  a payload above its type's ceiling under `LongPayload::Reject`. Its
+  message reads "Type 27 payload has 168 bits, above the 96-bit
+  ceiling".
+- `AisError::PayloadBelowFloor { msg_type, floor_bits, total_bits }`: a
+  payload below its type's floor that the length policy does not pad. Its
+  message reads "Type 18 payload has 162 bits, below the 168-bit floor",
+  so a caller can log or count the failure without a second parse.
 
 ### Changed (BREAKING)
 
@@ -58,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `AisMessage` has a new public field, `corrections`. Code that builds
   it with a struct literal, or that destructures it without `..`, must
   add the field.
+- `decode_message`, `decode`, their `_with` forms and
+  `AisFragmentParser` fail a payload below its type's floor with
+  `AisError::PayloadBelowFloor`, where they used to return
+  `PayloadTooShort`. Code that matches `PayloadTooShort` to find a short
+  message must match `PayloadBelowFloor` too. `PayloadTooShort` is left
+  for a payload with no message type to name: fewer than the 6 bits of
+  the type, a fill-bits count larger than the payload, or a per-type
+  `decode_*` function called directly, which keeps its behavior.
 
 ## [0.3.0] - 2026-10-09
 

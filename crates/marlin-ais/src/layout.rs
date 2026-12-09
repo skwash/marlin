@@ -103,24 +103,26 @@ impl Layout {
     }
 
     /// The correction a payload of `total_bits` needs under `options`:
-    /// `None` when it decodes as received.
+    /// `None` when it decodes as received. `msg_type` is the type the
+    /// layout belongs to; an error names it.
     ///
     /// # Errors
     ///
-    /// [`AisError::PayloadTooShort`] for a payload below the floor that
+    /// [`AisError::PayloadBelowFloor`] for a payload below the floor that
     /// the short policy does not pad, and
     /// [`AisError::PayloadAboveCeiling`] for a payload above the ceiling
     /// under [`LongPayload::Reject`].
     #[inline]
     pub(crate) fn fit(
         self,
+        msg_type: u8,
         total_bits: usize,
         options: &AisDecodeOptions,
     ) -> Result<Option<AisCorrection>, AisError> {
         if self.floor <= total_bits && total_bits <= self.ceiling {
             return Ok(None);
         }
-        self.fit_outside(total_bits, options)
+        self.fit_outside(msg_type, total_bits, options)
     }
 
     /// [`fit`](Self::fit) for a payload outside the layout, the rare case.
@@ -128,11 +130,12 @@ impl Layout {
     #[inline(never)]
     fn fit_outside(
         self,
+        msg_type: u8,
         total_bits: usize,
         options: &AisDecodeOptions,
     ) -> Result<Option<AisCorrection>, AisError> {
         if total_bits < self.floor {
-            return self.fit_floor(total_bits, options);
+            return self.fit_floor(msg_type, total_bits, options);
         }
         match options.long_payload {
             LongPayload::Accept => Ok(Some(AisCorrection::IgnoredTrailing {
@@ -140,6 +143,7 @@ impl Layout {
                 total_bits,
             })),
             LongPayload::Reject => Err(AisError::PayloadAboveCeiling {
+                msg_type,
                 ceiling_bits: self.ceiling,
                 total_bits,
             }),
@@ -150,21 +154,27 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`AisError::PayloadTooShort`] for a payload below the floor that
+    /// [`AisError::PayloadBelowFloor`] for a payload below the floor that
     /// the short policy does not pad.
     pub(crate) fn fit_floor(
         self,
+        msg_type: u8,
         total_bits: usize,
         options: &AisDecodeOptions,
     ) -> Result<Option<AisCorrection>, AisError> {
         if total_bits >= self.floor {
             return Ok(None);
         }
+        let below_floor = AisError::PayloadBelowFloor {
+            msg_type,
+            floor_bits: self.floor,
+            total_bits,
+        };
         let ShortPayload::Pad { max_bits } = options.short_payload else {
-            return Err(AisError::PayloadTooShort);
+            return Err(below_floor);
         };
         if total_bits < self.identity || self.floor - total_bits > max_bits {
-            return Err(AisError::PayloadTooShort);
+            return Err(below_floor);
         }
         Ok(Some(AisCorrection::PaddedShort {
             floor_bits: self.floor,
@@ -244,8 +254,8 @@ mod tests {
     #[test]
     fn fixed_layout_inside_range_needs_no_correction() {
         let layout = Layout::fixed(168);
-        assert_eq!(layout.fit(168, &AisDecodeOptions::default()), Ok(None));
-        assert_eq!(layout.fit(168, &PAD_6), Ok(None));
+        assert_eq!(layout.fit(18, 168, &AisDecodeOptions::default()), Ok(None));
+        assert_eq!(layout.fit(18, 168, &PAD_6), Ok(None));
     }
 
     #[test]
@@ -254,9 +264,16 @@ mod tests {
         let pad_all = AisDecodeOptions::default().with_short_payload(ShortPayload::Pad {
             max_bits: usize::MAX,
         });
-        assert_eq!(layout.fit(37, &pad_all), Err(AisError::PayloadTooShort));
         assert_eq!(
-            layout.fit(38, &pad_all),
+            layout.fit(18, 37, &pad_all),
+            Err(AisError::PayloadBelowFloor {
+                msg_type: 18,
+                floor_bits: 40,
+                total_bits: 37
+            })
+        );
+        assert_eq!(
+            layout.fit(18, 38, &pad_all),
             Ok(Some(AisCorrection::PaddedShort {
                 floor_bits: 40,
                 total_bits: 38

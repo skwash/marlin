@@ -14,7 +14,7 @@
 //!   Runs the full `parse_aivdm_wrapper → armor::decode → decode_message`
 //!   pipeline in one call. Intended for callers that know their input
 //!   is single-fragment (`fragment_count == 1`); multi-fragment inputs
-//!   will typically produce [`AisError::PayloadTooShort`] because the
+//!   will typically produce [`AisError::PayloadBelowFloor`] because the
 //!   partial payload is too short for its declared type. Multi-sentence
 //!   reassembly is the job of [`AisFragmentParser`](crate::AisFragmentParser).
 //!
@@ -167,8 +167,9 @@ pub fn decode_message(
 /// # Errors
 ///
 /// - [`AisError::PayloadTooShort`] if `total_bits < 6` (can't read
-///   `msg_type`), or if the payload is below the type's floor and the
-///   short policy does not pad it.
+///   `msg_type`).
+/// - [`AisError::PayloadBelowFloor`] if the payload is below the type's
+///   floor and the short policy does not pad it.
 /// - [`AisError::PayloadAboveCeiling`] if the payload is above the
 ///   type's ceiling under [`LongPayload::Reject`](crate::LongPayload::Reject).
 pub fn decode_message_with(
@@ -191,7 +192,7 @@ pub fn decode_message_with(
         // before the part number is read. Past that check total_bits is
         // at least 40, so the part number is the low two bits of byte 4
         // (bits 38 and 39).
-        Layout::TYPE_24.fit_floor(total_bits, options)?;
+        Layout::TYPE_24.fit_floor(msg_type, total_bits, options)?;
         Layout::of_type_24_part(bits.get(4).map_or(0, |byte| u64::from(byte & 0x03)))
     } else {
         Layout::of(msg_type)
@@ -204,7 +205,7 @@ pub fn decode_message_with(
         ));
     };
 
-    let corrections = match layout.fit(total_bits, options)? {
+    let corrections = match layout.fit(msg_type, total_bits, options)? {
         None => Vec::new(),
         Some(AisCorrection::PaddedShort { floor_bits, .. }) => {
             return decode_padded(msg_type, bits, total_bits, floor_bits, is_own_ship);
@@ -228,7 +229,11 @@ fn decode_padded(
     floor_bits: usize,
     is_own_ship: bool,
 ) -> Result<AisMessage, AisError> {
-    let padded = Padded::new(bits, total_bits, floor_bits).ok_or(AisError::PayloadTooShort)?;
+    let padded = Padded::new(bits, total_bits, floor_bits).ok_or(AisError::PayloadBelowFloor {
+        msg_type,
+        floor_bits,
+        total_bits,
+    })?;
     let body = decode_body(msg_type, padded.bits(), floor_bits)?;
     let correction = AisCorrection::PaddedShort {
         floor_bits,
@@ -254,8 +259,8 @@ pub fn decode(raw: &RawSentence<'_>) -> Result<AisMessage, AisError> {
 /// Runs the full pipeline: envelope wrapper parse → armor decode →
 /// [`decode_message_with`]. Intended for `fragment_count == 1` inputs.
 /// Multi-fragment inputs are not rejected explicitly — their partial
-/// payload usually decodes to [`AisError::PayloadTooShort`] because
-/// the per-type decoders require a specific minimum bit count. Use
+/// payload usually decodes to [`AisError::PayloadBelowFloor`] because
+/// each message type requires a minimum bit count. Use
 /// [`AisFragmentParser`](crate::AisFragmentParser) to handle
 /// multi-fragment messages correctly.
 ///
@@ -575,19 +580,19 @@ mod tests {
     #[test]
     fn type_27_short_payload_is_rejected() {
         let (bits, _) = build_unknown(27);
-        match decode_message(&bits, 95, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort, got {other:?}"),
-        }
+        assert_eq!(
+            decode_message(&bits, 95, false),
+            Err(below_floor(27, 96, 95))
+        );
     }
 
     #[test]
     fn type_9_short_payload_is_rejected() {
         let (bits, _) = build_unknown(9);
-        match decode_message(&bits, 167, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort, got {other:?}"),
-        }
+        assert_eq!(
+            decode_message(&bits, 167, false),
+            Err(below_floor(9, 168, 167))
+        );
     }
 
     // -----------------------------------------------------------------
@@ -617,10 +622,10 @@ mod tests {
     fn type_19_short_payload_is_rejected() {
         // 168 bits is enough for Type 18 but not Type 19 (needs 312).
         let (bits, total) = build_unknown(19);
-        match decode_message(&bits, total, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort, got {other:?}"),
-        }
+        assert_eq!(
+            decode_message(&bits, total, false),
+            Err(below_floor(19, 312, 168))
+        );
     }
 
     // -----------------------------------------------------------------
@@ -640,10 +645,10 @@ mod tests {
     fn type_21_short_payload_is_rejected() {
         // 271 bits is one short of the 272-bit fixed part.
         let (bits, total) = build_min_payload(21, 992_000_021, 271);
-        match decode_message(&bits, total, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort, got {other:?}"),
-        }
+        assert_eq!(
+            decode_message(&bits, total, false),
+            Err(below_floor(21, 272, 271))
+        );
     }
 
     // -----------------------------------------------------------------
@@ -723,15 +728,11 @@ mod tests {
 
     #[test]
     fn accepts_msg_type_peek_at_exactly_six_bits_even_on_short_type() {
-        // 6 bits gets us msg_type = 5 (0b000101). Type 5 needs 424
-        // bits, so the per-type decoder must then reject with
-        // PayloadTooShort — dispatcher must not panic between peek
-        // and dispatch.
+        // 6 bits gets us msg_type = 5 (0b000101). Type 5 needs 420
+        // bits, so the dispatcher must reject it below the floor — and
+        // must not panic between peek and dispatch.
         let buf = [0b0001_0100]; // top 6 bits = 000101 = 5
-        match decode_message(&buf, 6, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort from type-5 decoder, got {other:?}"),
-        }
+        assert_eq!(decode_message(&buf, 6, false), Err(below_floor(5, 420, 6)));
     }
 
     // -----------------------------------------------------------------
@@ -869,10 +870,10 @@ mod tests {
     #[test]
     fn type_4_short_payload_is_rejected() {
         let (bits, _) = build_unknown(4);
-        match decode_message(&bits, 167, false) {
-            Err(AisError::PayloadTooShort) => {}
-            other => panic!("expected PayloadTooShort, got {other:?}"),
-        }
+        assert_eq!(
+            decode_message(&bits, 167, false),
+            Err(below_floor(4, 168, 167))
+        );
     }
 
     #[test]
@@ -920,6 +921,15 @@ mod tests {
         short_payload: ShortPayload::Reject,
         long_payload: LongPayload::Reject,
     };
+
+    /// The error the dispatcher gives for a payload below its floor.
+    fn below_floor(msg_type: u8, floor_bits: usize, total_bits: usize) -> AisError {
+        AisError::PayloadBelowFloor {
+            msg_type,
+            floor_bits,
+            total_bits,
+        }
+    }
 
     /// `(msg_type, Type 24 part, floor, ceiling)` of every typed layout.
     const LAYOUTS: [(u8, Option<u8>, usize, usize); 13] = [
@@ -988,7 +998,7 @@ mod tests {
             for missing in 1..=6 {
                 assert_eq!(
                     decode_message(&bits, floor - missing, false),
-                    Err(AisError::PayloadTooShort),
+                    Err(below_floor(msg_type, floor, floor - missing)),
                     "type {msg_type} short by {missing}",
                 );
             }
@@ -1029,7 +1039,7 @@ mod tests {
             let (bits, _) = patterned(msg_type, part, floor);
             assert_eq!(
                 decode_message_with(&bits, floor - 7, false, &PAD_6),
-                Err(AisError::PayloadTooShort),
+                Err(below_floor(msg_type, floor, floor - 7)),
                 "type {msg_type}",
             );
         }
@@ -1066,6 +1076,7 @@ mod tests {
             assert_eq!(
                 decode_message_with(&bits, ceiling + 6, false, &LONG_REJECT),
                 Err(AisError::PayloadAboveCeiling {
+                    msg_type,
                     ceiling_bits: ceiling,
                     total_bits: ceiling + 6
                 }),
@@ -1082,7 +1093,7 @@ mod tests {
         let (bits, _) = patterned(18, None, 168);
         assert_eq!(
             decode_message_with(&bits, 37, false, &pad_all),
-            Err(AisError::PayloadTooShort)
+            Err(below_floor(18, 168, 37))
         );
         let msg = decode_message_with(&bits, 38, false, &pad_all).unwrap();
         match msg.body {
@@ -1093,7 +1104,7 @@ mod tests {
         let (bits, _) = patterned(24, Some(0), 160);
         assert_eq!(
             decode_message_with(&bits, 39, false, &pad_all),
-            Err(AisError::PayloadTooShort)
+            Err(below_floor(24, 160, 39))
         );
         assert!(decode_message_with(&bits, 40, false, &pad_all).is_ok());
     }
@@ -1116,7 +1127,7 @@ mod tests {
         let (bits, _) = patterned(24, Some(1), 168);
         assert_eq!(
             decode_message_with(&bits, 160, false, &PAD_6),
-            Err(AisError::PayloadTooShort)
+            Err(below_floor(24, 168, 160))
         );
         let pad_8 =
             AisDecodeOptions::default().with_short_payload(ShortPayload::Pad { max_bits: 8 });
@@ -1138,7 +1149,7 @@ mod tests {
         let (bits, _) = patterned(24, Some(2), 160);
         assert_eq!(
             decode_message(&bits, 159, false),
-            Err(AisError::PayloadTooShort)
+            Err(below_floor(24, 160, 159))
         );
     }
 
@@ -1148,9 +1159,22 @@ mod tests {
     #[test]
     fn type_18_one_character_short_fails_by_default() {
         let raw_bytes = build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0);
+        let err = decode(&parse_raw(&raw_bytes)).unwrap_err();
+        assert_eq!(err, below_floor(18, 168, 162));
         assert_eq!(
-            decode(&parse_raw(&raw_bytes)),
-            Err(AisError::PayloadTooShort)
+            alloc::string::ToString::to_string(&err),
+            "Type 18 payload has 162 bits, below the 168-bit floor"
+        );
+    }
+
+    #[test]
+    fn type_18_one_character_short_fails_under_a_smaller_pad() {
+        let raw_bytes = build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0);
+        let pad_5 =
+            AisDecodeOptions::default().with_short_payload(ShortPayload::Pad { max_bits: 5 });
+        assert_eq!(
+            decode_with(&parse_raw(&raw_bytes), &pad_5),
+            Err(below_floor(18, 168, 162))
         );
     }
 
@@ -1198,6 +1222,7 @@ mod tests {
         assert_eq!(
             decode_with(&parse_raw(&raw_bytes), &LONG_REJECT),
             Err(AisError::PayloadAboveCeiling {
+                msg_type: 27,
                 ceiling_bits: 96,
                 total_bits: 168
             })
@@ -1205,14 +1230,38 @@ mod tests {
     }
 
     #[test]
-    fn payload_above_ceiling_error_names_both_lengths() {
+    fn payload_above_ceiling_error_names_the_type_and_both_lengths() {
         let err = AisError::PayloadAboveCeiling {
+            msg_type: 27,
             ceiling_bits: 96,
             total_bits: 168,
         };
         assert_eq!(
             alloc::string::ToString::to_string(&err),
-            "payload of 168 bits is longer than the 96-bit ceiling of its type"
+            "Type 27 payload has 168 bits, above the 96-bit ceiling"
+        );
+    }
+
+    #[test]
+    fn payload_with_no_message_type_is_too_short() {
+        // Five bits cannot hold the 6-bit message type, under any policy.
+        let pad_all = AisDecodeOptions::default().with_short_payload(ShortPayload::Pad {
+            max_bits: usize::MAX,
+        });
+        for options in [AisDecodeOptions::default(), pad_all, LONG_REJECT] {
+            assert_eq!(
+                decode_message_with(&[0xFF], 5, false, &options),
+                Err(AisError::PayloadTooShort)
+            );
+        }
+        // A per-type decoder called directly names no type either.
+        let raw_bytes = build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0);
+        let raw = parse_raw(&raw_bytes);
+        let header = parse_aivdm_wrapper(&raw).unwrap();
+        let (bits, total_bits) = armor::decode(header.payload, header.fill_bits).unwrap();
+        assert_eq!(
+            decode_position_report_b(&bits, total_bits),
+            Err(AisError::PayloadTooShort)
         );
     }
 }

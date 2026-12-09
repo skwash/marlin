@@ -14,7 +14,7 @@
 #[non_exhaustive]
 pub enum ShortPayload {
     /// Fail the message with
-    /// [`AisError::PayloadTooShort`](crate::AisError::PayloadTooShort).
+    /// [`AisError::PayloadBelowFloor`](crate::AisError::PayloadBelowFloor).
     /// The default.
     #[default]
     Reject,
@@ -22,7 +22,7 @@ pub enum ShortPayload {
     /// `max_bits` bits are missing. A payload that is shorter still, or
     /// too short to hold the message type, repeat indicator and MMSI
     /// (and the part number of a Type 24), fails with
-    /// [`AisError::PayloadTooShort`](crate::AisError::PayloadTooShort).
+    /// [`AisError::PayloadBelowFloor`](crate::AisError::PayloadBelowFloor).
     /// The message reports
     /// [`AisCorrection::PaddedShort`](crate::AisCorrection::PaddedShort).
     ///

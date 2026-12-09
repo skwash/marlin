@@ -293,7 +293,14 @@ mod tests {
         let mut p = AisFragmentParser::new(OneShot::new());
         assert_eq!(p.options(), &AisDecodeOptions::default());
         p.feed(&build_aivdm(1, 1, None, Some(b'A'), TYPE18_162_BITS, 0));
-        assert_eq!(p.next_message(), Some(Err(AisError::PayloadTooShort)));
+        assert_eq!(
+            p.next_message(),
+            Some(Err(AisError::PayloadBelowFloor {
+                msg_type: 18,
+                floor_bits: 168,
+                total_bits: 162
+            }))
+        );
     }
 
     #[test]
@@ -329,6 +336,7 @@ mod tests {
         assert_eq!(
             p.next_message(),
             Some(Err(AisError::PayloadAboveCeiling {
+                msg_type: 5,
                 ceiling_bits: 424,
                 total_bits: 430
             }))

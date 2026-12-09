@@ -35,8 +35,12 @@ Each typed message type has a layout of `floor..=ceiling` bits. By
 default a payload below the floor fails, and a payload above the ceiling
 decodes with its trailing bits ignored. `AisDecodeOptions` can pad a
 payload that is a few bits short with zeros (`ShortPayload::Pad`) or fail
-a long one (`LongPayload::Reject`). `AisMessage::corrections` reports
-each change the decoder made to the payload length, under every policy:
+a long one (`LongPayload::Reject`). A payload that fails names its
+message type and both lengths in
+`AisError::PayloadBelowFloor { msg_type, floor_bits, total_bits }` or
+`AisError::PayloadAboveCeiling { msg_type, ceiling_bits, total_bits }`.
+`AisMessage::corrections` reports each change the decoder made to the
+payload length, under every policy:
 
 ```rust
 use marlin_ais::{AisCorrection, AisDecodeOptions, AisFragmentParser, OneShot, ShortPayload};

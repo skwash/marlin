@@ -1208,7 +1208,7 @@ def test_short_payload_variants_match_by_class() -> None:
 def test_short_payload_rejected_by_default() -> None:
     p = AisParser.one_shot()
     p.feed(AIVDM_TYPE18_162_BITS)
-    with pytest.raises(AisError, match="too short"):
+    with pytest.raises(AisError, match="below the 168-bit floor"):
         p.next_message()
 
 
@@ -1251,7 +1251,7 @@ def test_long_payload_rejected_on_request() -> None:
     options = AisDecodeOptions(long_payload=LongPayload.REJECT)
     p = AisParser.streaming(options=options)
     p.feed(AIVDM_TYPE27_168_BITS)
-    with pytest.raises(AisError, match="longer than the 96-bit ceiling"):
+    with pytest.raises(AisError, match="above the 96-bit ceiling"):
         p.next_message()
 
 

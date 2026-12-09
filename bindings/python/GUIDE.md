@@ -247,6 +247,36 @@ In this mode the binding makes zero `time.monotonic_ns()` calls, which
 is why a test that patches `time` still gets reproducible
 fragment-timeout behavior.
 
+#### Payload length policy
+
+Each AIS message type has a layout of a floor and a ceiling in bits. By
+default a payload below the floor raises `AisError`, and a payload above
+the ceiling decodes with its trailing bits ignored. Pass an
+`AisDecodeOptions` to change either policy:
+
+- `ShortPayload.Pad(max_bits)` appends zero bits to a payload that is at
+  most `max_bits` short of its floor, and decodes it. Use `6` for a
+  sentence that lost its last armor character.
+- `LongPayload.REJECT` raises `AisError` for a payload above its ceiling.
+
+`msg.corrections` is a tuple of the `AisCorrection` values the decoder
+made, under every policy. It is empty when the payload decoded as
+received:
+
+```python
+from marlin.ais import AisCorrection, AisDecodeOptions, AisParser, ShortPayload
+
+options = AisDecodeOptions(short_payload=ShortPayload.Pad(6))
+parser = AisParser.streaming(options=options)
+...
+for correction in msg.corrections:
+    match correction:
+        case AisCorrection.PaddedShort(floor_bits, total_bits):
+            print(f"padded {floor_bits - total_bits} bits")
+        case AisCorrection.IgnoredTrailing(ceiling_bits, total_bits):
+            print(f"ignored {total_bits - ceiling_bits} trailing bits")
+```
+
 ### Both at once
 
 If your stream mixes NMEA position updates with AIVDM reports, common on

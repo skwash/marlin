@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A payload length policy for `AisParser` (ADR-0011).
+  `AisParser.one_shot(..., options=None)` and
+  `AisParser.streaming(..., options=None)` take an `AisDecodeOptions`,
+  and `AisParser.options` returns it. `AisDecodeOptions(short_payload=...,
+  long_payload=...)` takes keywords only, and `with_short_payload` and
+  `with_long_payload` return a changed copy. `ShortPayload` is a sum type
+  with the variant classes `ShortPayload.Reject()` (the default) and
+  `ShortPayload.Pad(max_bits)`; `LongPayload` is an int-backed enum,
+  `ACCEPT` (the default) or `REJECT`. The default decodes as before.
+- `AisMessage.corrections`: a tuple of `AisCorrection` values,
+  `AisCorrection.PaddedShort(floor_bits, total_bits)` and
+  `AisCorrection.IgnoredTrailing(ceiling_bits, total_bits)`, empty when
+  the payload decoded as received. A long payload accepted under the
+  default options now reports `IgnoredTrailing`. `AisMessage(...,
+  corrections=())` takes it as an optional fifth argument. `repr()` of a
+  message shows it only when it is not empty.
+- Dataclass mirrors `marlin.dataclasses.AisCorrection.PaddedShort` and
+  `AisCorrection.IgnoredTrailing`, and the field `AisMessage.corrections`
+  (default `()`) on the mirror of `AisMessage`. `to_dataclass` converts
+  the items of a tuple.
+
 - `marlin.ais.BaseStationReport` and its `marlin.dataclasses` mirror: the
   decoded Type 4 (base station report) and Type 11 (UTC/date response)
   payload. `AisMessage.type_tag` is `"type4"` or `"type11"`; both types

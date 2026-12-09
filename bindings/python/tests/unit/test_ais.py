@@ -8,6 +8,8 @@ import pytest
 
 from marlin.ais import (
     AidToNavigationReport,
+    AisCorrection,
+    AisDecodeOptions,
     AisError,
     AisMessage,
     AisParser,
@@ -20,6 +22,7 @@ from marlin.ais import (
     EpfdType,
     Eta,
     ExtendedPositionReportB,
+    LongPayload,
     LongRangePositionReport,
     ManeuverIndicator,
     NavStatus,
@@ -30,6 +33,7 @@ from marlin.ais import (
     RateOfTurn,
     ReassemblyError,
     SarAircraftPositionReport,
+    ShortPayload,
     StaticAndVoyageA,
     StaticDataB24A,
     StaticDataB24B,
@@ -53,7 +57,9 @@ from .ais_vectors import (
     AIVDM_TYPE21_GPSD_T21_1_FRAG2,
     AIVDM_TYPE24B_AUXILIARY_CRAFT,
     AIVDM_TYPE11,
+    AIVDM_TYPE18_162_BITS,
     AIVDM_TYPE27,
+    AIVDM_TYPE27_168_BITS,
     aivdm,
 )
 
@@ -1149,3 +1155,127 @@ def test_ais_corrupt_fragment_does_not_poison_the_next_group() -> None:
     msg = p.next_message()
     assert msg is not None
     assert isinstance(msg.body, StaticAndVoyageA)
+
+
+# ---------- payload length policy and corrections (ADR-0011) ----------
+
+PAD_6 = AisDecodeOptions(short_payload=ShortPayload.Pad(6))
+
+
+def test_decode_options_default_rejects_short_and_accepts_long() -> None:
+    options = AisDecodeOptions()
+    assert options.short_payload == ShortPayload.Reject()
+    assert options.long_payload == LongPayload.ACCEPT
+    assert AisParser.one_shot().options == options
+
+
+def test_decode_options_keywords_and_builders_agree() -> None:
+    by_keyword = AisDecodeOptions(
+        short_payload=ShortPayload.Pad(6), long_payload=LongPayload.REJECT
+    )
+    by_builder = (
+        AisDecodeOptions()
+        .with_short_payload(ShortPayload.Pad(6))
+        .with_long_payload(LongPayload.REJECT)
+    )
+    assert by_keyword == by_builder
+    assert hash(by_keyword) == hash(by_builder)
+    assert by_keyword.short_payload == ShortPayload.Pad(6)
+    assert repr(by_keyword) == (
+        "AisDecodeOptions(short_payload=ShortPayload.Pad(6), long_payload=LongPayload.REJECT)"
+    )
+
+
+def test_decode_options_take_keywords_only() -> None:
+    with pytest.raises(TypeError):
+        AisDecodeOptions(ShortPayload.Pad(6))  # type: ignore[call-arg]
+
+
+def test_short_payload_variants_match_by_class() -> None:
+    policy: ShortPayload = ShortPayload.Pad(max_bits=6)
+    match policy:
+        case ShortPayload.Pad(max_bits):
+            assert max_bits == 6
+        case _:
+            raise AssertionError("expected ShortPayload.Pad")
+    assert isinstance(ShortPayload.Reject(), ShortPayload)
+    assert type(policy).__qualname__ == "ShortPayload.Pad"
+    assert ShortPayload.Pad(6) != ShortPayload.Pad(5)
+    assert ShortPayload.Reject() == ShortPayload.Reject()
+    assert repr(ShortPayload.Reject()) == "ShortPayload.Reject()"
+
+
+def test_short_payload_rejected_by_default() -> None:
+    p = AisParser.one_shot()
+    p.feed(AIVDM_TYPE18_162_BITS)
+    with pytest.raises(AisError, match="too short"):
+        p.next_message()
+
+
+def test_short_payload_padded_decodes_position_and_reports_correction() -> None:
+    for parser in (AisParser.one_shot(options=PAD_6), AisParser.streaming(options=PAD_6)):
+        parser.feed(AIVDM_TYPE18_162_BITS)
+        msg = parser.next_message()
+        assert msg is not None
+        assert msg.type_tag == "type18"
+        assert msg.corrections == (AisCorrection.PaddedShort(168, 162),)
+        body = msg.body
+        assert isinstance(body, PositionReportB)
+        assert body.mmsi == 265_537_040
+        assert body.longitude_deg.value == pytest.approx(17.13141, abs=1e-5)
+        assert body.latitude_deg.value == pytest.approx(61.622838, abs=1e-5)
+
+
+def test_short_payload_beyond_max_bits_still_fails() -> None:
+    p = AisParser.one_shot(options=AisDecodeOptions(short_payload=ShortPayload.Pad(5)))
+    p.feed(AIVDM_TYPE18_162_BITS)
+    with pytest.raises(AisError):
+        p.next_message()
+
+
+def test_long_payload_accepted_by_default_reports_ignored_trailing() -> None:
+    p = AisParser.one_shot()
+    p.feed(AIVDM_TYPE27_168_BITS)
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.type_tag == "type27"
+    (correction,) = msg.corrections
+    match correction:
+        case AisCorrection.IgnoredTrailing(ceiling_bits, total_bits):
+            assert (ceiling_bits, total_bits) == (96, 168)
+        case _:
+            raise AssertionError("expected AisCorrection.IgnoredTrailing")
+
+
+def test_long_payload_rejected_on_request() -> None:
+    options = AisDecodeOptions(long_payload=LongPayload.REJECT)
+    p = AisParser.streaming(options=options)
+    p.feed(AIVDM_TYPE27_168_BITS)
+    with pytest.raises(AisError, match="longer than the 96-bit ceiling"):
+        p.next_message()
+
+
+def test_payload_inside_its_layout_has_no_corrections() -> None:
+    p = AisParser.one_shot(options=PAD_6)
+    p.feed(AIVDM_TYPE27)
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.corrections == ()
+
+
+def test_ais_correction_equality_hash_and_repr() -> None:
+    padded = AisCorrection.PaddedShort(floor_bits=168, total_bits=162)
+    assert padded == AisCorrection.PaddedShort(168, 162)
+    assert padded != AisCorrection.IgnoredTrailing(168, 162)
+    assert hash(padded) == hash(AisCorrection.PaddedShort(168, 162))
+    assert repr(padded) == "AisCorrection.PaddedShort(168, 162)"
+    assert type(padded).__qualname__ == "AisCorrection.PaddedShort"
+
+
+def test_ais_message_constructor_takes_corrections() -> None:
+    body = Other(msg_type=63, raw_payload=b"\x00", total_bits=8)
+    trailing = AisCorrection.IgnoredTrailing(96, 168)
+    msg = AisMessage(False, "other", body, corrections=[trailing])
+    assert msg.corrections == (trailing,)
+    assert "corrections=(AisCorrection.IgnoredTrailing(96, 168),)" in repr(msg)
+    assert AisMessage(False, "other", body).corrections == ()

@@ -99,6 +99,13 @@ Multi-sentence reassembly is automatic. The parser yields a complete
 fragments must arrive in order. `msg.tag_fields` holds the TAG block of the
 first sentence.
 
+A payload below its type's floor raises `AisError` by default. Pass
+`options=AisDecodeOptions(short_payload=ShortPayload.Pad(6))` to decode a
+payload that lost its last armor character, or
+`AisDecodeOptions(long_payload=LongPayload.REJECT)` to fail a payload above
+its type's ceiling. `msg.corrections` reports each change the decoder made
+to the payload length. See [`GUIDE.md`](./GUIDE.md).
+
 ## Quickstart: KLV
 
 ```python

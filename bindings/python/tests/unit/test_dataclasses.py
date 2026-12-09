@@ -724,3 +724,22 @@ def test_raw_sentence_tag_fields_round_trip() -> None:
         raw=tag,
     )
     json.dumps(dataclasses.asdict(dc), default=_json_default)
+
+
+def test_ais_message_corrections_round_trip() -> None:
+    from marlin.ais import AisDecodeOptions, AisParser, ShortPayload
+    from marlin.dataclasses import AisCorrection as DCAisCorrection
+    from marlin.dataclasses import AisMessage as DCAisMessage
+    from marlin.dataclasses import to_dataclass
+
+    from .ais_vectors import AIVDM_TYPE18_162_BITS
+
+    p = AisParser.one_shot(options=AisDecodeOptions(short_payload=ShortPayload.Pad(6)))
+    p.feed(AIVDM_TYPE18_162_BITS)
+    msg = p.next_message()
+    assert msg is not None
+    dc = to_dataclass(msg)
+    assert isinstance(dc, DCAisMessage)
+    assert dc.corrections == (DCAisCorrection.PaddedShort(floor_bits=168, total_bits=162),)
+    assert dataclasses.asdict(dc)["corrections"] == ({"floor_bits": 168, "total_bits": 162},)
+    json.dumps(dataclasses.asdict(dc), default=_json_default)

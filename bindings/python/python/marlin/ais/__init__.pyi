@@ -5,11 +5,14 @@ Every message attribute the wire can leave without a value is a
 constructor accepts `FieldState[T] | T | None` and coerces a bare value to
 `FieldState.Value` and `None` to `FieldState.NotAvailable()`, which is also
 the keyword default. `RateOfTurn`, `Timestamp` and `Type24BExtent` are sum
-types with one nested variant class each per Rust variant (ADR-0009).
+types with one nested variant class each per Rust variant (ADR-0009), as are
+`ShortPayload` and `AisCorrection`, the payload length policy and the
+report of what it did (ADR-0011).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import TracebackType
 from typing import Literal, Union, final
 
@@ -819,6 +822,104 @@ AisMessageBody: TypeAlias = Union[
 
 ClockMode: TypeAlias = Literal["auto", "manual"]
 
+@disjoint_base
+class ShortPayload:
+    """What the decoder does with a payload shorter than its type's floor.
+
+    Not instantiable; construct one of the two variant classes.
+    """
+
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+    def __repr__(self) -> str: ...
+
+    @final
+    class Reject(ShortPayload):
+        """Fail the message with `AisError`. The default."""
+
+        __match_args__ = ()
+        def __new__(cls) -> Self: ...
+
+    @final
+    class Pad(ShortPayload):
+        """Append zero bits up to the floor when at most `max_bits` bits are
+        missing, and report `AisCorrection.PaddedShort`. A payload too short
+        to hold the message type, repeat indicator and MMSI fails."""
+
+        __match_args__ = ("max_bits",)
+        def __new__(cls, max_bits: int) -> Self: ...
+        @property
+        def max_bits(self) -> int: ...
+
+@final
+class LongPayload:
+    """What the decoder does with a payload longer than its type's ceiling.
+
+    `ACCEPT` (the default) decodes, ignores the trailing bits and reports
+    `AisCorrection.IgnoredTrailing`; `REJECT` fails with `AisError`.
+    """
+
+    ACCEPT: LongPayload
+    REJECT: LongPayload
+    def __int__(self) -> int: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class AisDecodeOptions:
+    """The payload length policy of an `AisParser`. The default fails a
+    payload below its type's floor and accepts one above its ceiling."""
+
+    def __new__(
+        cls,
+        *,
+        short_payload: ShortPayload | None = ...,
+        long_payload: LongPayload | None = ...,
+    ) -> AisDecodeOptions: ...
+    @property
+    def short_payload(self) -> ShortPayload: ...
+    @property
+    def long_payload(self) -> LongPayload: ...
+    def with_short_payload(self, policy: ShortPayload) -> AisDecodeOptions: ...
+    def with_long_payload(self, policy: LongPayload) -> AisDecodeOptions: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@disjoint_base
+class AisCorrection:
+    """A change the decoder made to a payload's length so that its layout
+    fits, carried in `AisMessage.corrections`. `total_bits` is the payload
+    length as received.
+
+    Not instantiable; construct one of the two variant classes.
+    """
+
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+    def __repr__(self) -> str: ...
+
+    @final
+    class PaddedShort(AisCorrection):
+        """A short payload padded with zero bits up to `floor_bits`."""
+
+        __match_args__ = ("floor_bits", "total_bits")
+        def __new__(cls, floor_bits: int, total_bits: int) -> Self: ...
+        @property
+        def floor_bits(self) -> int: ...
+        @property
+        def total_bits(self) -> int: ...
+
+    @final
+    class IgnoredTrailing(AisCorrection):
+        """A long payload whose bits past `ceiling_bits` were ignored."""
+
+        __match_args__ = ("ceiling_bits", "total_bits")
+        def __new__(cls, ceiling_bits: int, total_bits: int) -> Self: ...
+        @property
+        def ceiling_bits(self) -> int: ...
+        @property
+        def total_bits(self) -> int: ...
+
 @final
 class AisMessage:
     def __new__(
@@ -827,6 +928,7 @@ class AisMessage:
         type_tag: str,
         body: AisMessageBody,
         tag_fields: TagBlock | None = ...,
+        corrections: Sequence[AisCorrection] = ...,
     ) -> AisMessage: ...
     @property
     def is_own_ship(self) -> bool: ...
@@ -836,6 +938,8 @@ class AisMessage:
     def body(self) -> AisMessageBody: ...
     @property
     def tag_fields(self) -> TagBlock | None: ...
+    @property
+    def corrections(self) -> tuple[AisCorrection, ...]: ...
 
 @final
 class _AisIterator:
@@ -848,13 +952,17 @@ class AisParser:
     def one_shot(
         timeout_ms: int | None = ...,
         clock: ClockMode | None = ...,
+        options: AisDecodeOptions | None = ...,
     ) -> AisParser: ...
     @staticmethod
     def streaming(
         timeout_ms: int | None = ...,
         clock: ClockMode | None = ...,
         max_size: int = ...,
+        options: AisDecodeOptions | None = ...,
     ) -> AisParser: ...
+    @property
+    def options(self) -> AisDecodeOptions: ...
     def feed(self, data: bytes) -> None: ...
     def tick(self, now_ms: int) -> None: ...
     def next_message(self) -> AisMessage | None: ...
@@ -879,6 +987,8 @@ class BitReader:
 
 __all__ = [
     "AidToNavigationReport",
+    "AisCorrection",
+    "AisDecodeOptions",
     "AisError",
     "AisMessage",
     "AisMessageBody",
@@ -893,6 +1003,7 @@ __all__ = [
     "EpfdType",
     "Eta",
     "ExtendedPositionReportB",
+    "LongPayload",
     "LongRangePositionReport",
     "ManeuverIndicator",
     "NavStatus",
@@ -903,6 +1014,7 @@ __all__ = [
     "RateOfTurn",
     "ReassemblyError",
     "SarAircraftPositionReport",
+    "ShortPayload",
     "StaticAndVoyageA",
     "StaticDataB24A",
     "StaticDataB24B",

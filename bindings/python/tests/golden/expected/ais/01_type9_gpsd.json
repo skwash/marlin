@@ -47,7 +47,9 @@
         }
       }
     },
+    "corrections": [],
     "is_own_ship": false,
+    "tag_fields": null,
     "type_tag": "type9"
   },
   {
@@ -98,7 +100,9 @@
         }
       }
     },
+    "corrections": [],
     "is_own_ship": false,
+    "tag_fields": null,
     "type_tag": "type9"
   }
 ]

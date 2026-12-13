@@ -8,6 +8,9 @@ import pytest
 
 from marlin.ais import (
     AidToNavigationReport,
+    AisCorrection,
+    AisDecodeOptions,
+    AisError,
     AisMessage,
     AisParser,
     AisVersion,
@@ -19,6 +22,7 @@ from marlin.ais import (
     EpfdType,
     Eta,
     ExtendedPositionReportB,
+    LongPayload,
     LongRangePositionReport,
     ManeuverIndicator,
     NavStatus,
@@ -29,6 +33,7 @@ from marlin.ais import (
     RateOfTurn,
     ReassemblyError,
     SarAircraftPositionReport,
+    ShortPayload,
     StaticAndVoyageA,
     StaticDataB24A,
     StaticDataB24B,
@@ -36,6 +41,7 @@ from marlin.ais import (
     TurnDirection,
     Type24BExtent,
 )
+from marlin.envelope import EnvelopeError, TagBlock, TagGroup
 from marlin.field import FieldState
 
 from .ais_vectors import (
@@ -51,7 +57,9 @@ from .ais_vectors import (
     AIVDM_TYPE21_GPSD_T21_1_FRAG2,
     AIVDM_TYPE24B_AUXILIARY_CRAFT,
     AIVDM_TYPE11,
+    AIVDM_TYPE18_162_BITS,
     AIVDM_TYPE27,
+    AIVDM_TYPE27_168_BITS,
     aivdm,
 )
 
@@ -1025,3 +1033,317 @@ def test_ais_reassembly_out_of_order_raises() -> None:
     p.feed(frag2)
     with pytest.raises(ReassemblyError):
         list(p.iter(strict=True))
+
+
+# ---------- TAG block fields and group reassembly ----------
+
+TYPE5_PART1 = b"55P5TL01VIaAL@7WKO@mBplU@<PDhh000000001S;AJ::4A80?4i@E53"
+TYPE5_PART2 = b"1CQWBDhH888888888880"
+
+
+def tagged(tag: bytes, sentence: bytes) -> bytes:
+    """Prefix ``sentence`` with the TAG block ``\\<tag>*hh\\``."""
+    x = 0
+    for b in tag:
+        x ^= b
+    return b"\\" + tag + b"*%02X\\" % x + sentence
+
+
+def type5_part(tag: bytes, number: int) -> bytes:
+    """One fragment of the Type 5 message; every one uses seq id 3 on A."""
+    if number == 1:
+        return tagged(tag, aivdm(2, 1, 3, "A", TYPE5_PART1, 0))
+    return tagged(tag, aivdm(2, 2, 3, "A", TYPE5_PART2, 2))
+
+
+def test_ais_message_exposes_the_tag_block_of_a_single_sentence() -> None:
+    p = AisParser.streaming()
+    p.feed(tagged(b"s:st1,c:1577836800123,g:1-1-4", AIVDM_TYPE1))
+    msg = p.next_message()
+    assert msg is not None
+    tags = msg.tag_fields
+    assert tags is not None
+    assert tags.source == "st1"
+    assert tags.timestamp == 1_577_836_800.123
+    assert tags.group == TagGroup(1, 1, 4)
+
+
+def test_ais_message_without_a_tag_block_has_no_tag_fields() -> None:
+    p = AisParser.streaming()
+    p.feed(AIVDM_TYPE1)
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.tag_fields is None
+
+
+def test_ais_message_constructor_takes_tag_fields() -> None:
+    body = Other(msg_type=63, raw_payload=b"\x00", total_bits=8)
+    tags = TagBlock(b"s:x")
+    assert AisMessage(False, "other", body, tags).tag_fields == tags
+    assert AisMessage(False, "other", body).tag_fields is None
+
+
+def test_ais_tag_group_joins_stations_that_share_a_sequential_id() -> None:
+    p = AisParser.streaming()
+    p.feed(type5_part(b"s:stA,c:100,g:1-2-7", 1))
+    p.feed(type5_part(b"s:stB,c:200,g:1-2-7", 1))
+    p.feed(type5_part(b"s:stA,g:2-2-7", 2))
+    p.feed(type5_part(b"s:stB,g:2-2-7", 2))
+    msgs = list(p.iter(strict=True))
+    assert len(msgs) == 2
+    first, second = (m.tag_fields for m in msgs)
+    assert first is not None and second is not None
+    assert (first.source, first.timestamp_ms) == ("stA", 100_000)
+    assert (second.source, second.timestamp_ms) == ("stB", 200_000)
+    assert all(isinstance(m.body, StaticAndVoyageA) for m in msgs)
+
+
+def test_ais_tag_group_accepts_fragments_out_of_order() -> None:
+    p = AisParser.streaming()
+    p.feed(type5_part(b"g:2-2-9", 2))
+    assert p.next_message() is None
+    p.feed(type5_part(b"s:stC,c:1481189256,g:1-2-9", 1))
+    msg = p.next_message()
+    assert msg is not None
+    assert isinstance(msg.body, StaticAndVoyageA)
+    assert msg.body.mmsi == 369190000
+    assert msg.tag_fields is not None
+    assert msg.tag_fields.source == "stC"
+    assert msg.tag_fields.timestamp == 1_481_189_256.0
+
+
+def test_ais_without_a_group_out_of_order_fragments_still_fail() -> None:
+    p = AisParser.streaming()
+    p.feed(type5_part(b"s:stC", 2))
+    with pytest.raises(ReassemblyError):
+        p.next_message()
+
+
+def test_ais_tag_group_expires_after_the_timeout() -> None:
+    p = AisParser.streaming(timeout_ms=300_000, clock="manual")
+    p.tick(now_ms=0)
+    p.feed(type5_part(b"s:stD,g:1-2-5", 1))
+    assert p.next_message() is None
+    p.tick(now_ms=300_001)
+    with pytest.raises(ReassemblyError):
+        p.next_message()
+    p.feed(type5_part(b"s:stD,g:2-2-5", 2))
+    assert p.next_message() is None
+
+
+def test_ais_malformed_group_keeps_the_station_and_uses_the_header() -> None:
+    p = AisParser.streaming()
+    p.feed(type5_part(b"s:stE,g:1-2", 1))
+    p.feed(type5_part(b"s:stE,g:bad", 2))
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.tag_fields is not None
+    assert msg.tag_fields.source == "stE"
+    assert msg.tag_fields.group is None
+
+
+def test_ais_corrupt_fragment_does_not_poison_the_next_group() -> None:
+    p = AisParser.streaming()
+    corrupt = bytearray(type5_part(b"s:stF,g:2-2-12", 2))
+    corrupt[-3] = ord("0") if corrupt[-3] != ord("0") else ord("1")
+    p.feed(type5_part(b"s:stF,g:1-2-12", 1))
+    p.feed(bytes(corrupt))
+    with pytest.raises(AisError, match="checksum"):
+        p.next_message()
+    p.feed(type5_part(b"s:stF,g:1-2-12", 1))
+    p.feed(type5_part(b"s:stF,g:2-2-12", 2))
+    msg = p.next_message()
+    assert msg is not None
+    assert isinstance(msg.body, StaticAndVoyageA)
+
+
+# ---------- payload length policy and corrections (ADR-0011) ----------
+
+
+def assert_ais_error(
+    err: AisError,
+    variant: str,
+    *,
+    msg_type: int | None = None,
+    total_bits: int | None = None,
+    floor_bits: int | None = None,
+    ceiling_bits: int | None = None,
+) -> None:
+    """Every `AisError` has all five attributes; the ones not given are None."""
+    assert (
+        err.variant,
+        err.msg_type,
+        err.total_bits,
+        err.floor_bits,
+        err.ceiling_bits,
+    ) == (variant, msg_type, total_bits, floor_bits, ceiling_bits)
+
+
+PAD_6 = AisDecodeOptions(short_payload=ShortPayload.Pad(6))
+
+
+def test_decode_options_default_rejects_short_and_accepts_long() -> None:
+    options = AisDecodeOptions()
+    assert options.short_payload == ShortPayload.Reject()
+    assert options.long_payload == LongPayload.ACCEPT
+    assert AisParser.one_shot().options == options
+
+
+def test_decode_options_keywords_and_builders_agree() -> None:
+    by_keyword = AisDecodeOptions(
+        short_payload=ShortPayload.Pad(6), long_payload=LongPayload.REJECT
+    )
+    by_builder = (
+        AisDecodeOptions()
+        .with_short_payload(ShortPayload.Pad(6))
+        .with_long_payload(LongPayload.REJECT)
+    )
+    assert by_keyword == by_builder
+    assert hash(by_keyword) == hash(by_builder)
+    assert by_keyword.short_payload == ShortPayload.Pad(6)
+    assert repr(by_keyword) == (
+        "AisDecodeOptions(short_payload=ShortPayload.Pad(6), long_payload=LongPayload.REJECT)"
+    )
+
+
+def test_decode_options_take_keywords_only() -> None:
+    with pytest.raises(TypeError):
+        AisDecodeOptions(ShortPayload.Pad(6))  # type: ignore[call-arg]
+
+
+def test_short_payload_variants_match_by_class() -> None:
+    policy: ShortPayload = ShortPayload.Pad(max_bits=6)
+    match policy:
+        case ShortPayload.Pad(max_bits):
+            assert max_bits == 6
+        case _:
+            raise AssertionError("expected ShortPayload.Pad")
+    assert isinstance(ShortPayload.Reject(), ShortPayload)
+    assert type(policy).__qualname__ == "ShortPayload.Pad"
+    assert ShortPayload.Pad(6) != ShortPayload.Pad(5)
+    assert ShortPayload.Reject() == ShortPayload.Reject()
+    assert repr(ShortPayload.Reject()) == "ShortPayload.Reject()"
+
+
+def test_short_payload_rejected_by_default() -> None:
+    p = AisParser.one_shot()
+    p.feed(AIVDM_TYPE18_162_BITS)
+    with pytest.raises(AisError) as ei:
+        p.next_message()
+    assert str(ei.value) == "Type 18 payload has 162 bits, below the 168-bit floor"
+    assert_ais_error(
+        ei.value, "payload_below_floor", msg_type=18, total_bits=162, floor_bits=168
+    )
+
+
+def test_short_payload_padded_decodes_position_and_reports_correction() -> None:
+    for parser in (AisParser.one_shot(options=PAD_6), AisParser.streaming(options=PAD_6)):
+        parser.feed(AIVDM_TYPE18_162_BITS)
+        msg = parser.next_message()
+        assert msg is not None
+        assert msg.type_tag == "type18"
+        assert msg.corrections == (AisCorrection.PaddedShort(168, 162),)
+        body = msg.body
+        assert isinstance(body, PositionReportB)
+        assert body.mmsi == 265_537_040
+        assert body.longitude_deg.value == pytest.approx(17.13141, abs=1e-5)
+        assert body.latitude_deg.value == pytest.approx(61.622838, abs=1e-5)
+
+
+def test_short_payload_beyond_max_bits_still_fails() -> None:
+    p = AisParser.one_shot(options=AisDecodeOptions(short_payload=ShortPayload.Pad(5)))
+    p.feed(AIVDM_TYPE18_162_BITS)
+    with pytest.raises(AisError) as ei:
+        p.next_message()
+    assert_ais_error(
+        ei.value, "payload_below_floor", msg_type=18, total_bits=162, floor_bits=168
+    )
+
+
+def test_long_payload_accepted_by_default_reports_ignored_trailing() -> None:
+    p = AisParser.one_shot()
+    p.feed(AIVDM_TYPE27_168_BITS)
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.type_tag == "type27"
+    (correction,) = msg.corrections
+    match correction:
+        case AisCorrection.IgnoredTrailing(ceiling_bits, total_bits):
+            assert (ceiling_bits, total_bits) == (96, 168)
+        case _:
+            raise AssertionError("expected AisCorrection.IgnoredTrailing")
+
+
+def test_long_payload_rejected_on_request() -> None:
+    options = AisDecodeOptions(long_payload=LongPayload.REJECT)
+    p = AisParser.streaming(options=options)
+    p.feed(AIVDM_TYPE27_168_BITS)
+    with pytest.raises(AisError) as ei:
+        p.next_message()
+    assert str(ei.value) == "Type 27 payload has 168 bits, above the 96-bit ceiling"
+    assert_ais_error(
+        ei.value, "payload_above_ceiling", msg_type=27, total_bits=168, ceiling_bits=96
+    )
+
+
+def test_payload_with_no_message_type_is_too_short() -> None:
+    # One armor character less one fill bit: 5 bits, short of the 6-bit type.
+    p = AisParser.one_shot(options=PAD_6)
+    p.feed(aivdm(1, 1, None, "A", b"0", 1))
+    with pytest.raises(AisError, match="too short") as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "payload_too_short")
+
+
+def test_bad_armor_character_names_its_variant_only() -> None:
+    p = AisParser.one_shot()
+    p.feed(aivdm(1, 1, None, "A", b"~~~", 0))
+    with pytest.raises(AisError, match="invalid armor character") as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "invalid_armor_char")
+
+
+def test_envelope_failure_names_its_variant_and_keeps_the_cause() -> None:
+    sentence = bytearray(AIVDM_TYPE1)
+    sentence[-3] = ord("0") if sentence[-3] != ord("0") else ord("1")
+    p = AisParser.one_shot()
+    p.feed(bytes(sentence))
+    with pytest.raises(AisError) as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "envelope")
+    assert isinstance(ei.value.__cause__, EnvelopeError)
+    assert ei.value.__cause__.variant == "checksum_mismatch"
+
+
+def test_reassembly_error_carries_the_ais_error_attributes() -> None:
+    p = AisParser.streaming()
+    p.feed(aivdm(2, 2, 1, "A", b"XXXXXXX", 0))
+    with pytest.raises(ReassemblyError) as ei:
+        p.next_message()
+    assert_ais_error(ei.value, "reassembly_out_of_order")
+
+
+def test_payload_inside_its_layout_has_no_corrections() -> None:
+    p = AisParser.one_shot(options=PAD_6)
+    p.feed(AIVDM_TYPE27)
+    msg = p.next_message()
+    assert msg is not None
+    assert msg.corrections == ()
+
+
+def test_ais_correction_equality_hash_and_repr() -> None:
+    padded = AisCorrection.PaddedShort(floor_bits=168, total_bits=162)
+    assert padded == AisCorrection.PaddedShort(168, 162)
+    assert padded != AisCorrection.IgnoredTrailing(168, 162)
+    assert hash(padded) == hash(AisCorrection.PaddedShort(168, 162))
+    assert repr(padded) == "AisCorrection.PaddedShort(168, 162)"
+    assert type(padded).__qualname__ == "AisCorrection.PaddedShort"
+
+
+def test_ais_message_constructor_takes_corrections() -> None:
+    body = Other(msg_type=63, raw_payload=b"\x00", total_bits=8)
+    trailing = AisCorrection.IgnoredTrailing(96, 168)
+    msg = AisMessage(False, "other", body, corrections=[trailing])
+    assert msg.corrections == (trailing,)
+    assert "corrections=(AisCorrection.IgnoredTrailing(96, 168),)" in repr(msg)
+    assert AisMessage(False, "other", body).corrections == ()

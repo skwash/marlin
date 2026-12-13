@@ -32,6 +32,27 @@ with open("capture.nmea", "rb") as f:
 Call `feed()` to push more bytes, then iterate again. One parser handles
 the whole input source.
 
+### TAG block parameters
+
+A sentence that starts with an NMEA 4.10 TAG block carries the raw
+content in `sentence.tag_block`. Read the typed parameters from
+`sentence.tag_fields`, which is `None` when there is no TAG block:
+
+```python
+tags = sentence.tag_fields
+if tags is not None:
+    print(tags.source, tags.timestamp, tags.group)
+    for key, value in tags.unknown_fields:
+        print(key, value)
+```
+
+`timestamp` is Unix seconds as a `float`. A `c` value above
+40,000,000,000 is read as milliseconds and divided by 1000. `timestamp_ms`
+holds the same instant as an `int`. `group` is a `TagGroup(part, total, id)`,
+and `1-2--001` reads as `TagGroup(1, 2, 1)`. A malformed parameter reads as
+`None` and does not hide the other parameters. The TAG block checksum is not
+enforced.
+
 ---
 
 ## 2. Asyncio integration
@@ -184,6 +205,27 @@ match body.rate_of_turn:
 messages. It also handles multi-fragment reassembly: a Type 5 split
 across two `!AIVDM` lines arrives as a single `AisMessage`.
 
+When a sentence has an NMEA 4.10 TAG block with a group parameter
+(`g:part-total-id`), the parser joins its fragments by the station (`s`) and
+the group id. Two stations on one merged feed can then reuse the same AIVDM
+sequential id. Fragments of a group may arrive in any order. Without a group
+parameter, fragments must arrive in order, as before. A group that does not
+complete is dropped after `timeout_ms`.
+
+`msg.tag_fields` is the `TagBlock` of the first sentence of the message,
+or `None` when that sentence had no TAG block:
+
+```python
+parser = AisParser.streaming(timeout_ms=300_000)
+...
+if msg.tag_fields is not None:
+    print(msg.tag_fields.source, msg.tag_fields.timestamp)
+```
+
+A later fragment may carry no `s` parameter, because NMEA 4.10 puts it on the
+first sentence of a group. Such a fragment joins the oldest open group with
+its id that still lacks its part.
+
 The `body` attribute holds the typed payload. `msg.type_tag` is a string
 like `"type1"`, `"type5"`, or `"type21"` for filtering without
 `isinstance`.
@@ -204,6 +246,61 @@ for now_ms, chunk in replay_log():
 In this mode the binding makes zero `time.monotonic_ns()` calls, which
 is why a test that patches `time` still gets reproducible
 fragment-timeout behavior.
+
+#### Payload length policy
+
+Each AIS message type has a layout of a floor and a ceiling in bits. By
+default a payload below the floor raises `AisError`, and a payload above
+the ceiling decodes with its trailing bits ignored. Pass an
+`AisDecodeOptions` to change either policy:
+
+- `ShortPayload.Pad(max_bits)` appends zero bits to a payload that is at
+  most `max_bits` short of its floor, and decodes it. Use `6` for a
+  sentence that lost its last armor character.
+- `LongPayload.REJECT` raises `AisError` for a payload above its ceiling.
+
+`msg.corrections` is a tuple of the `AisCorrection` values the decoder
+made, under every policy. It is empty when the payload decoded as
+received:
+
+```python
+from marlin.ais import AisCorrection, AisDecodeOptions, AisParser, ShortPayload
+
+options = AisDecodeOptions(short_payload=ShortPayload.Pad(6))
+parser = AisParser.streaming(options=options)
+...
+for correction in msg.corrections:
+    match correction:
+        case AisCorrection.PaddedShort(floor_bits, total_bits):
+            print(f"padded {floor_bits - total_bits} bits")
+        case AisCorrection.IgnoredTrailing(ceiling_bits, total_bits):
+            print(f"ignored {total_bits - ceiling_bits} trailing bits")
+```
+
+A payload that the policy fails raises `AisError` with the numbers as
+attributes, so a handler can log or count the failure without a second
+parse. `variant` names the reason for every `AisError`:
+
+- `"payload_below_floor"` sets `msg_type`, `total_bits` and `floor_bits`.
+- `"payload_above_ceiling"` sets `msg_type`, `total_bits` and
+  `ceiling_bits`.
+- Every other variant (`"invalid_armor_char"`, `"payload_too_short"`,
+  `"reassembly_timeout"` and the rest, listed on `AisError`) sets all four
+  to `None`.
+
+Every `AisError`, `ReassemblyError` included, has all five attributes:
+
+```python
+from marlin.ais import AisError
+
+try:
+    msg = parser.next_message()
+except AisError as err:
+    if err.variant == "payload_below_floor":
+        # "Type 18 payload has 162 bits, below the 168-bit floor"
+        log.warning("short type %s: %s of %s bits",
+                    err.msg_type, err.total_bits, err.floor_bits)
+```
 
 ### Both at once
 

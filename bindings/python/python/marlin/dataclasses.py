@@ -206,7 +206,53 @@ class Type24BExtent:
         mmsi: int
 
 
+# ---------- AIS decode corrections ----------
+
+
+class AisCorrection:
+    """Namespace of the mirrors of marlin.ais.AisCorrection's variant classes."""
+
+    @dataclass(frozen=True, slots=True)
+    class PaddedShort:
+        """Dataclass mirror of marlin.ais.AisCorrection.PaddedShort."""
+
+        floor_bits: int
+        total_bits: int
+
+    @dataclass(frozen=True, slots=True)
+    class IgnoredTrailing:
+        """Dataclass mirror of marlin.ais.AisCorrection.IgnoredTrailing."""
+
+        ceiling_bits: int
+        total_bits: int
+
+
 # ---------- envelope dataclass mirror ----------
+
+
+@dataclass(frozen=True)
+class TagGroup:
+    """Dataclass mirror of marlin.envelope.TagGroup."""
+
+    part: int
+    total: int
+    id: int
+
+
+@dataclass(frozen=True)
+class TagBlock:
+    """Dataclass mirror of marlin.envelope.TagBlock."""
+
+    source: Optional[str]
+    timestamp_ms: Optional[int]
+    timestamp: Optional[float]
+    group: Optional[TagGroup]
+    line_count: Optional[int]
+    relative_time: Optional[int]
+    destination: Optional[str]
+    text: Optional[str]
+    unknown_fields: Tuple[Tuple[bytes, bytes], ...]
+    raw: bytes
 
 
 @dataclass(frozen=True)
@@ -214,6 +260,8 @@ class RawSentence:
     """Dataclass mirror of marlin.envelope.RawSentence.
 
     `fields` uses Tuple to preserve frozen-ness (lists are mutable).
+    `tag_fields` is last and defaults to `None`, so a positional
+    construction written before it existed keeps working.
     """
 
     start_delimiter: bytes
@@ -223,6 +271,7 @@ class RawSentence:
     tag_block: Optional[bytes]
     checksum_ok: bool
     raw: bytes
+    tag_fields: Optional[TagBlock] = None
 
 
 # ---------- NMEA dataclass mirrors ----------
@@ -668,11 +717,19 @@ AisMessageBody = Union[
 
 @dataclass(frozen=True)
 class AisMessage:
-    """Dataclass mirror of marlin.ais.AisMessage."""
+    """Dataclass mirror of marlin.ais.AisMessage.
+
+    `tag_fields` and `corrections` are last and have defaults, so a
+    positional construction written before they existed keeps working.
+    """
 
     is_own_ship: bool
     type_tag: str
     body: AisMessageBody
+    tag_fields: Optional[TagBlock] = None
+    corrections: Tuple[
+        Union[AisCorrection.PaddedShort, AisCorrection.IgnoredTrailing], ...
+    ] = ()
 
 
 # ---------- type aliases ----------
@@ -753,8 +810,9 @@ def _convert(value: object) -> object:
     """Convert one value, descending into nested binding classes.
 
     A binding class becomes its dataclass mirror, field by field. Any other
-    value from a binding module is an enum and becomes its integer. Everything
-    else (``None``, numbers, ``str``, ``bytes``, tuples of those) passes through.
+    value from a binding module is an enum and becomes its integer. A tuple
+    is converted item by item. Everything else (``None``, numbers, ``str``,
+    ``bytes``) passes through.
     """
     mirror = _mirror_of(value)
     if mirror is not None:
@@ -768,11 +826,14 @@ def _convert(value: object) -> object:
                 " and is not an enum"
             )
         return int(value)
+    if isinstance(value, tuple):
+        return tuple(_convert(item) for item in value)
     return value
 
 
 __all__ = [
     "AidToNavigationReport",
+    "AisCorrection",
     "AisMessage",
     "AisMessageBody",
     "AtLeast",
@@ -805,6 +866,8 @@ __all__ = [
     "StaticAndVoyageA",
     "StaticDataB24A",
     "StaticDataB24B",
+    "TagBlock",
+    "TagGroup",
     "Timestamp",
     "Tll",
     "Ttm",

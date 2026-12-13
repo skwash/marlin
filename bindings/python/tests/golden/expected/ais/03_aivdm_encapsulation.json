@@ -56,7 +56,9 @@
         "kind": "not_available"
       }
     },
+    "corrections": [],
     "is_own_ship": false,
+    "tag_fields": null,
     "type_tag": "type1"
   }
 ]

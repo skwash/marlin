@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A payload length policy for `AisParser` (ADR-0011).
+  `AisParser.one_shot(..., options=None)` and
+  `AisParser.streaming(..., options=None)` take an `AisDecodeOptions`,
+  and `AisParser.options` returns it. `AisDecodeOptions(short_payload=...,
+  long_payload=...)` takes keywords only, and `with_short_payload` and
+  `with_long_payload` return a changed copy. `ShortPayload` is a sum type
+  with the variant classes `ShortPayload.Reject()` (the default) and
+  `ShortPayload.Pad(max_bits)`; `LongPayload` is an int-backed enum,
+  `ACCEPT` (the default) or `REJECT`. The default decodes as before.
+- `AisMessage.corrections`: a tuple of `AisCorrection` values,
+  `AisCorrection.PaddedShort(floor_bits, total_bits)` and
+  `AisCorrection.IgnoredTrailing(ceiling_bits, total_bits)`, empty when
+  the payload decoded as received. A long payload accepted under the
+  default options now reports `IgnoredTrailing`. `AisMessage(...,
+  corrections=())` takes it as an optional fifth argument. `repr()` of a
+  message shows it only when it is not empty.
+- Dataclass mirrors `marlin.dataclasses.AisCorrection.PaddedShort` and
+  `AisCorrection.IgnoredTrailing`, and the field `AisMessage.corrections`
+  (default `()`) on the mirror of `AisMessage`. `to_dataclass` converts
+  the items of a tuple.
+- `marlin.ais.AisError` and its subclass `ReassemblyError` carry
+  `variant`, a stable snake-case name for every AIS error variant (as
+  `KlvError.variant` does), and `msg_type`, `total_bits`, `floor_bits`
+  and `ceiling_bits`. A payload below its type's floor raises `variant`
+  `"payload_below_floor"` with `msg_type`, `total_bits` and `floor_bits`
+  set; a payload above its ceiling under `LongPayload.REJECT` raises
+  `"payload_above_ceiling"` with `msg_type`, `total_bits` and
+  `ceiling_bits` set. An attribute that does not apply is `None`.
+
 - `marlin.ais.BaseStationReport` and its `marlin.dataclasses` mirror: the
   decoded Type 4 (base station report) and Type 11 (UTC/date response)
   payload. `AisMessage.type_tag` is `"type4"` or `"type11"`; both types
@@ -16,6 +45,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `marlin.ais.LongRangePositionReport` and its `marlin.dataclasses` mirror:
   the decoded Type 27 (long-range AIS broadcast) payload. A Type 27
   message now has `type_tag == "type27"` and used to decode as `Other`.
+- `AisMessage.tag_fields`: the `TagBlock` of the first sentence of the
+  message, or `None`. `AisMessage(is_own_ship, type_tag, body,
+  tag_fields=None)` takes it as an optional fourth argument, and the
+  dataclass mirror `AisMessage.tag_fields` defaults to `None`.
+- `AisParser` joins the fragments of a message by the TAG block group
+  (`g:part-total-id`) and the station (`s`) when the sentence has one.
+  Two stations on one merged feed that reuse an AIVDM sequential id and
+  channel decode separately. Group fragments may arrive out of order,
+  and an incomplete group expires after `timeout_ms`. Fragments without
+  a group parameter keep the AIVDM header key and the in-order rule.
+- `marlin.envelope.TagBlock` and `marlin.envelope.TagGroup`: the typed
+  parameters of an NMEA 4.10 TAG block (`source`, `timestamp`,
+  `timestamp_ms`, `group`, `line_count`, `relative_time`, `destination`,
+  `text`, `unknown_fields` and `raw`). A malformed parameter reads as
+  `None` and does not hide the others. `TagBlock(content)` reads the
+  content bytes of a TAG block without its `*hh`.
+- `RawSentence.tag_fields`: the `TagBlock` of a sentence, or `None`.
+  `RawSentence.tag_block` and `RawSentence.as_dict()` are unchanged.
+- Dataclass mirrors `marlin.dataclasses.TagBlock` and `TagGroup`, and the
+  field `RawSentence.tag_fields` (default `None`) on the mirror of
+  `RawSentence`.
+
+### Changed
+
+- The `AisError` message for a payload below its type's floor names the
+  type and both lengths ("Type 18 payload has 162 bits, below the 168-bit
+  floor"), where it was "payload too short for the chosen decoder". Code
+  that matches the message text must read `AisError.variant` instead.
 
 ## [0.3.0] - 2026-10-09
 

@@ -21,6 +21,11 @@ The NMEA 4.10 metadata prefix carried before a sentence, between
 backslashes and with its own checksum.
 _Avoid_: tag prefix, header, TAG header
 
+**Tag group**:
+The `g:part-total-id` TAG block parameter. It ties the sentences of one
+group together, even when the AIVDM sequential ids of two stations collide.
+_Avoid_: group tag, sentence group
+
 **Talker**:
 The two-letter source identifier that opens a standard sentence; a
 proprietary `$P…` sentence has none.
@@ -31,7 +36,8 @@ One sentence carrying part of a multi-sentence AIS message.
 _Avoid_: part (reserved for Type 24 Part A/B), chunk, segment
 
 **Reassembly**:
-Joining the fragments of one AIS message, keyed by channel and sequential id.
+Joining the fragments of one AIS message, keyed by the TAG group when the
+sentences have one, else by channel and sequential id.
 _Avoid_: defragmentation, stitching
 
 **Partial**:
@@ -152,8 +158,10 @@ causes one.
 _Avoid_: decode error (the Rust type), rejection, drop
 
 **Layout**:
-The field count or bit length a decoder expects of a message. Fewer than
-the floor fails the message; more is ignored.
+The field count or bit length a decoder expects of a message: for an AIS
+message type, a range from its floor to its ceiling. Fewer than the floor
+fails the message and more is ignored, unless an AIS length policy says
+otherwise.
 _Avoid_: schema, format, shape (reserved for the Rust type of a field)
 
 **Floor**:
@@ -162,6 +170,34 @@ identifiable, taken from traffic seen in the wild rather than the standard's
 table. Fields past the transmitted end are not available; a text field
 keeps the whole characters transmitted and loses only the partial one.
 _Avoid_: minimum length, table length, nominal length
+
+**Ceiling**:
+The longest AIS payload whose every bit an AIS message type's layout
+defines, spare bits included. Bits past it are trailing bits.
+_Avoid_: maximum length, table length, nominal length
+
+**Trailing bits**:
+The bits of an AIS payload past its type's ceiling. The default length
+policy ignores them and reports a correction.
+_Avoid_: extra bits, overflow, garbage
+
+**Length policy**:
+The caller's choice of what an AIS decoder does with a payload below its
+floor (reject, or pad with zero bits) or above its ceiling (accept, or
+reject), carried in `AisDecodeOptions`.
+_Avoid_: strictness, leniency, tolerance
+
+**Padding**:
+Zero bits the decoder appends to a short AIS payload, up to its floor,
+under the pad policy. The appended bits read as zeros, as a past-end read
+does.
+_Avoid_: fill bits (the armor's own padding), zero-fill, extension
+
+**Correction**:
+A change the decoder made to an AIS payload's length so that its layout
+fits, padding or ignored trailing bits, reported on the decoded message
+under every length policy.
+_Avoid_: repair, fixup, warning, note
 
 **Framing order**:
 The item order `marlin_klv::encode` emits: Tag 2, Tag 65, the scaled tags in

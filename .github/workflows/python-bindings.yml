@@ -7,7 +7,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, ci/upstream-main]
   workflow_dispatch:
 
 # A job without a `permissions` block of its own reads the repository and

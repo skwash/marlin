@@ -12,7 +12,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, ci/upstream-main]
 
 # A job without a `permissions` block of its own reads the repository and
 # nothing more, whatever the default of the repository is. A block on a job
